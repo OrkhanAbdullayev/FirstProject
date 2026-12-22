@@ -4,9 +4,7 @@ ENV NODE_ENV=production DB_PATH=/data/tripboard.db
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY src ./src
-RUN mkdir /data && chown node:node /data
-USER node
-# Mount a persistent volume at /data, or every deploy starts with an empty database.
-VOLUME /data
 EXPOSE 4000
-CMD ["node", "src/index.ts"]
+# Mount a persistent disk at /data, or every deploy starts with an empty database.
+# Hosts mount it owned by root, so take ownership first, then run as "node".
+CMD ["sh", "-c", "mkdir -p /data && chown -R node:node /data && exec setpriv --reuid=node --regid=node --init-groups node src/index.ts"]

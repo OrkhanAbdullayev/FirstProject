@@ -45,10 +45,20 @@ cd mobile && npm run typecheck && npm test && npx expo lint
    keeps the database in `/data`. Settings: `PORT` (4000), `DB_PATH`, and
    `TRUST_PROXY=1` when it runs behind one reverse proxy, so that rate limits
    count real client addresses. Run a single instance, and back up the database.
-2. Replace `com.example.tripboard` in `mobile/app.json` with your own identifier.
-3. Set `EXPO_PUBLIC_API_URL` to the server's address in your EAS environment,
-   then run `npx eas-cli@latest build --profile preview` for a test build or
-   `--profile production` for the stores.
+   Check it by opening `https://<address>/health`.
+2. In `mobile/`, link the project to Expo and save the server's address:
+
+   ```bash
+   npx eas-cli@latest init
+   npx eas-cli@latest env:set --name EXPO_PUBLIC_API_URL --value https://<address> --environment production --visibility plaintext
+   ```
+
+3. For iPhone, run `npx testflight`. It builds the app and uploads it to
+   TestFlight, and needs a paid Apple Developer account. For an Android APK, save
+   the address for the `preview` environment too, then run
+   `npx eas-cli@latest build --platform android --profile preview`.
+
+The address is built into the app, so changing it needs a new build.
 
 Email addresses are not verified and there is no password reset, because both
 need an email provider. Add them before opening the app to the public: until
