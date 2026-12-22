@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "Tripboard",
+    "slug": "tripboard",
+    "scheme": "tripboard",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.example.tripboard",
+      "supportsTablet": true,
+      "config": { "usesNonExemptEncryption": false }
+    },
+    "android": {
+      "package": "com.example.tripboard",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFC91F",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-font",
+      ["expo-splash-screen", { "backgroundColor": "#FFC91F", "image": "./assets/splash-icon.png", "imageWidth": 180 }]
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}
