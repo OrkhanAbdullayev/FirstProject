@@ -1,11 +1,7 @@
-export const CURRENCIES = [
-  'USD', 'EUR', 'GBP', 'AZN', 'TRY', 'GEL', 'RUB', 'UAH', 'KZT', 'UZS', 'AED', 'SAR',
-  'CHF', 'PLN', 'CZK', 'HUF', 'SEK', 'NOK', 'DKK', 'JPY', 'KRW', 'CNY', 'INR', 'THB',
-  'SGD', 'AUD', 'NZD', 'CAD', 'MXN', 'BRL', 'ILS', 'EGP',
-];
+import { CURRENCIES } from '../data/currencies.ts';
 
-const NO_DECIMALS = new Set(['JPY', 'KRW']);
-const decimals = (currency: string) => (NO_DECIMALS.has(currency) ? 0 : 2);
+const DECIMALS = new Map(CURRENCIES.map(([code, , digits]) => [code, digits]));
+const decimals = (currency: string) => DECIMALS.get(currency) ?? 2;
 
 /** The amount as typed into a field: "1234.50". */
 export function amountText(minor: number, currency: string) {

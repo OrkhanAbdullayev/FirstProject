@@ -1,21 +1,27 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BackButton, Button, Empty, Icon, OfflineStrip, Pending, SignHeader, Type, type IconName } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import { formatRange, tripStatus } from '@/lib/dates';
+import { destinationNames } from '@/lib/geo';
 import { useTrip } from '@/lib/queries';
 import { color } from '@/theme';
+import { ActivitiesTab } from '@/trip/ActivitiesTab';
 import { ExpensesTab } from '@/trip/ExpensesTab';
-import { PlacesTab } from '@/trip/PlacesTab';
 import { PlanTab } from '@/trip/PlanTab';
+import { AddMenu } from '@/trip/shared';
+import { StayTab } from '@/trip/StayTab';
 import { TicketsTab } from '@/trip/TicketsTab';
+import { TransportTab } from '@/trip/TransportTab';
 
 const TABS = {
   plan: { label: 'Plan', icon: 'calendar-text', Body: PlanTab },
+  transport: { label: 'Transport', icon: 'train-car', Body: TransportTab },
+  stay: { label: 'Stay', icon: 'bed', Body: StayTab },
+  activities: { label: 'Activities', icon: 'map-marker-star', Body: ActivitiesTab },
   tickets: { label: 'Tickets', icon: 'ticket-confirmation', Body: TicketsTab },
-  places: { label: 'Places', icon: 'map-marker', Body: PlacesTab },
   expenses: { label: 'Expenses', icon: 'cash', Body: ExpensesTab },
 } satisfies Record<string, { label: string; icon: IconName; Body: unknown }>;
 type Tab = keyof typeof TABS;
@@ -25,6 +31,8 @@ export default function TripScreen() {
   const { data: trip, error, refetch, isRefetchError } = useTrip(id);
   const { bottom } = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('plan');
+  const [menu, setMenu] = useState<{ day?: string } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const gone = error instanceof ApiError && error.status === 404;
   if (gone || !trip) {
@@ -50,12 +58,12 @@ export default function TripScreen() {
         right={
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`People on this trip: ${trip.members.length}`}
+            accessibilityLabel={`People on this trip: ${trip.passengers.length}`}
             onPress={() => router.push({ pathname: '/trip/[id]/people', params: { id } })}
             style={styles.people}>
             <Icon name="account-multiple-plus" size={20} tint={color.sign} />
             <Type as="strong" tint={color.sign}>
-              {trip.role === 'owner' ? 'Share' : 'People'}
+              People
             </Type>
           </Pressable>
         }>
@@ -63,7 +71,7 @@ export default function TripScreen() {
           {trip.name}
         </Type>
         <Type as="strong">
-          {trip.destination}, {formatRange(trip.startDate, trip.endDate)}
+          {destinationNames(trip.destinations)}, {formatRange(trip.startDate, trip.endDate)}
         </Type>
         <Type>{tripStatus(trip.startDate, trip.endDate).label}</Type>
       </SignHeader>
@@ -80,7 +88,7 @@ export default function TripScreen() {
               onPress={() => setTab(key)}
               style={[styles.tab, on && styles.tabOn]}>
               <Icon name={TABS[key].icon} size={22} tint={on ? color.ink : '#FFFFFF'} />
-              <Type as="small" tint={on ? color.ink : '#FFFFFF'} numberOfLines={1}>
+              <Type as="small" tint={on ? color.ink : '#FFFFFF'} numberOfLines={1} style={styles.tabLabel}>
                 {TABS[key].label}
               </Type>
             </Pressable>
@@ -93,8 +101,9 @@ export default function TripScreen() {
         key={tab}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => void refetch()} />}
         contentContainerStyle={[styles.content, { paddingBottom: bottom + 32 }]}>
-        <Body trip={trip} canEdit={trip.role !== 'viewer'} />
+        <Body trip={trip} canEdit={trip.role !== 'viewer'} openMenu={(day) => setMenu({ day })} />
       </ScrollView>
+      {menu && <AddMenu trip={trip} day={menu.day} onClose={closeMenu} />}
     </View>
   );
 }
@@ -111,8 +120,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: color.ink,
   },
-  tabs: { flexDirection: 'row', backgroundColor: color.ink, padding: 6, gap: 4 },
-  tab: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 6 },
+  tabs: { flexDirection: 'row', backgroundColor: color.ink, padding: 5, gap: 2 },
+  tab: { flexGrow: 1, paddingHorizontal: 2, minHeight: 52, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 6 },
+  // Six labels have to fit across a phone.
+  tabLabel: { fontSize: 12.5 },
   tabOn: { backgroundColor: color.sign },
   content: { padding: 16, gap: 12, width: '100%', maxWidth: 640, alignSelf: 'center' },
 });

@@ -1,118 +1,96 @@
-import { router } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { Button, Empty, Icon, Type } from '@/components/ui';
+import { useEffect, useState } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { FileRow } from '@/components/Files';
+import { Button, Choice, Empty, Icon, Type } from '@/components/ui';
 import { formatDate } from '@/lib/dates';
-import type { Ticket, Trip } from '@/lib/types';
+import { saveOffline } from '@/lib/files';
+import { titleOf } from '@/lib/plan';
+import type { Kind } from '@/lib/types';
 import { color } from '@/theme';
-import { MODES } from './labels';
+import { iconOf } from './labels';
+import { whoTakesPart, type TabProps } from './shared';
 
-export function TicketsTab({ trip, canEdit }: { trip: Trip; canEdit: boolean }) {
+const KINDS: { value: Kind; label: string }[] = [
+  { value: 'transport', label: 'Transport' },
+  { value: 'stay', label: 'Stay' },
+  { value: 'activity', label: 'Activities' },
+  { value: 'expense', label: 'Other' },
+];
+
+/** Every file attached anywhere in the trip. */
+export function TicketsTab({ trip, canEdit, openMenu }: TabProps) {
+  const [kind, setKind] = useState<Kind | 'all'>('all');
+  const [person, setPerson] = useState('all');
+  const all = trip.items.filter((item) => item.files.length > 0);
+  const kinds = KINDS.filter((k) => all.some((item) => item.kind === k.value));
+  const shown = all.filter(
+    (item) =>
+      (kind === 'all' || item.kind === kind) &&
+      (person === 'all' || item.passengerIds.length === 0 || item.passengerIds.includes(person)),
+  );
+
+  // Keep copies on the phone. A failure is fine: opening the file tries again.
+  const files = all.flatMap((item) => item.files);
+  const ids = files.map((f) => f.id).join();
+  useEffect(() => {
+    void (async () => {
+      for (const file of files) await saveOffline(trip.id, file).catch(() => {});
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `ids` stands for `files`.
+  }, [trip.id, ids]);
+
   return (
     <>
-      {trip.tickets.length === 0 && (
+      {all.length === 0 && (
         <Empty
           icon="ticket-confirmation-outline"
-          title="No tickets yet"
-          hint={canEdit ? 'Add a plane, train or bus ticket and it appears in the plan too.' : 'Tickets added to this trip will show here.'}
+          title="No tickets attached yet"
+          hint={canEdit ? 'Attach a photo or PDF to any transport, stay, activity or expense and it is collected here.' : 'Tickets for this trip will show here.'}
         />
       )}
-      {trip.tickets.map((ticket) => (
-        <TicketCard key={ticket.id} ticket={ticket} tripId={trip.id} canEdit={canEdit} />
+      {kinds.length > 1 && (
+        <Filter options={[{ value: 'all' as const, label: `All (${all.length})` }, ...kinds]} value={kind} onChange={setKind} />
+      )}
+      {all.length > 0 && trip.passengers.length > 1 && (
+        <Filter
+          options={[{ value: 'all', label: 'Everyone' }, ...trip.passengers.map((p) => ({ value: p.id, label: p.name }))]}
+          value={person}
+          onChange={setPerson}
+        />
+      )}
+      {all.length > 0 && shown.length === 0 && <Type tint={color.muted}>No tickets match.</Type>}
+      {shown.map((item) => (
+        <View key={item.id} style={styles.card}>
+          <View style={styles.head}>
+            <Icon name={iconOf(item)} />
+            <View style={styles.flex}>
+              <Type as="heading">{titleOf(item)}</Type>
+              <Type as="small" tint={color.muted}>
+                {[item.date && formatDate(item.date), item.time, whoTakesPart(trip, item)].filter(Boolean).join(', ')}
+              </Type>
+            </View>
+          </View>
+          {item.files.map((file) => (
+            <FileRow key={file.id} tripId={trip.id} file={file} />
+          ))}
+        </View>
       ))}
-      {canEdit && (
-        <Button
-          label="Add ticket"
-          icon="plus"
-          onPress={() => router.push({ pathname: '/trip/[id]/ticket', params: { id: trip.id } })}
-        />
-      )}
+      {canEdit && <Button label="Add with a ticket" icon="plus" onPress={() => openMenu()} />}
     </>
   );
 }
 
-function TicketCard({ ticket, tripId, canEdit }: { ticket: Ticket; tripId: string; canEdit: boolean }) {
-  const mode = MODES[ticket.mode];
-  const details = [
-    ['Number', ticket.number],
-    ['Seat', ticket.seat],
-    ['Booking', ticket.bookingRef],
-  ].filter(([, value]) => value);
+function Filter<T extends string>(props: { options: { value: T; label: string }[]; value: T; onChange: (value: T) => void }) {
   return (
-    <Pressable
-      accessibilityRole={canEdit ? 'button' : undefined}
-      disabled={!canEdit}
-      onPress={() => router.push({ pathname: '/trip/[id]/ticket', params: { id: tripId, itemId: ticket.id } })}
-      style={({ pressed }) => [styles.card, pressed && { opacity: 0.85 }]}>
-      <View style={[styles.band, { backgroundColor: mode.tint }]}>
-        <Icon name={mode.icon} size={20} tint="#FFFFFF" />
-        <Type as="strong" tint="#FFFFFF" style={styles.flex} numberOfLines={1}>
-          {ticket.carrier || mode.label}
-        </Type>
-        <Type as="strong" tint="#FFFFFF">
-          {formatDate(ticket.departsAt.slice(0, 10))}
-        </Type>
-      </View>
-      <View style={styles.route}>
-        <End at={ticket.departsAt} place={ticket.origin} />
-        <Icon name="arrow-right" size={24} tint={mode.tint} />
-        <End at={ticket.arrivesAt} place={ticket.destination} sameDayAs={ticket.departsAt} />
-      </View>
-      {(details.length > 0 || ticket.notes !== '') && (
-        <>
-          <View style={styles.tear}>
-            <View style={[styles.notch, { left: -9 }]} />
-            <View style={styles.dashes} />
-            <View style={[styles.notch, { right: -9 }]} />
-          </View>
-          <View style={styles.stub}>
-            {details.length > 0 && (
-              <View style={styles.details}>
-                {details.map(([label, value]) => (
-                  <View key={label}>
-                    <Type as="small" tint={color.muted}>
-                      {label}
-                    </Type>
-                    <Type as="heading" selectable>
-                      {value}
-                    </Type>
-                  </View>
-                ))}
-              </View>
-            )}
-            {ticket.notes !== '' && <Type tint={color.muted}>{ticket.notes}</Type>}
-          </View>
-        </>
-      )}
-    </Pressable>
-  );
-}
-
-function End({ at, place, sameDayAs }: { at: string | null; place: string; sameDayAs?: string }) {
-  const date = at?.slice(0, 10);
-  return (
-    <View style={styles.flex}>
-      <Type as="title" style={styles.time}>
-        {at ? at.slice(11) : '--:--'}
-      </Type>
-      <Type as="strong">{place}</Type>
-      {date && sameDayAs && date !== sameDayAs.slice(0, 10) && (
-        <Type as="small" tint={color.muted}>
-          {formatDate(date)}
-        </Type>
-      )}
-    </View>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filter}>
+      <Choice {...props} />
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  card: { borderRadius: 10, backgroundColor: color.card, overflow: 'hidden' },
-  band: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10 },
-  route: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
-  time: { fontSize: 36, lineHeight: 38 },
-  tear: { height: 18, justifyContent: 'center' },
-  dashes: { borderTopWidth: 1, borderStyle: 'dashed', borderColor: '#A9B0BC', marginHorizontal: 16 },
-  notch: { position: 'absolute', width: 18, height: 18, borderRadius: 9, backgroundColor: color.floor },
-  stub: { padding: 16, paddingTop: 8, gap: 10 },
-  details: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 28, rowGap: 10 },
+  filter: { flexGrow: 0 },
+  card: { paddingTop: 14, paddingBottom: 4, borderRadius: 8, backgroundColor: color.card },
+  head: { flexDirection: 'row', gap: 10, paddingHorizontal: 14, marginBottom: 4 },
 });

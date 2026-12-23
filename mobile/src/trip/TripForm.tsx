@@ -1,14 +1,18 @@
-import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { StyleSheet, View } from 'react-native';
 import { DateField } from '@/components/DateField';
-import { Button, Choice, ErrorNote, Field, Labelled } from '@/components/ui';
-import { amountText, CURRENCIES, parseMoney } from '@/lib/money';
-import type { TripInput } from '@/lib/types';
+import { CurrencyField, GeoSearch } from '@/components/Search';
+import { Button, ErrorNote, Field, Icon, IconButton, Labelled, Type } from '@/components/ui';
+import { countryName, flag } from '@/lib/geo';
+import { amountText, parseMoney } from '@/lib/money';
+import type { Destination, TripInput } from '@/lib/types';
+import { color } from '@/theme';
 
 export function TripForm({
   initial,
   submitLabel,
   currencyLocked = false,
+  children,
   busy,
   error,
   onSubmit,
@@ -17,12 +21,14 @@ export function TripForm({
   submitLabel: string;
   /** Existing expenses are recorded in the trip's currency, so it cannot change. */
   currencyLocked?: boolean;
+  children?: ReactNode;
   busy: boolean;
   error: string | null;
   onSubmit: (trip: TripInput) => void;
 }) {
   const [name, setName] = useState(initial?.name ?? '');
-  const [destination, setDestination] = useState(initial?.destination ?? '');
+  const [destinations, setDestinations] = useState<Destination[]>(initial?.destinations ?? []);
+  const [searching, setSearching] = useState(false);
   const [startDate, setStart] = useState<string | null>(initial?.startDate ?? null);
   const [endDate, setEnd] = useState<string | null>(initial?.endDate ?? null);
   const [currency, setCurrency] = useState(initial?.currency ?? 'USD');
@@ -31,16 +37,44 @@ export function TripForm({
 
   function submit() {
     const amount = budget.trim() ? parseMoney(budget, currency) : null;
+    if (destinations.length === 0) return setProblem('Add at least one destination');
     if (!startDate || !endDate) return setProblem('Choose the first and last day');
     if (budget.trim() && amount === null) return setProblem('Enter the budget as a number, like 1500 or 1500.50');
     setProblem(null);
-    onSubmit({ name, destination, startDate, endDate, currency, budget: amount });
+    onSubmit({ name, destinations, startDate, endDate, currency, budget: amount });
   }
 
   return (
     <>
       <Field label="Trip name" value={name} onChangeText={setName} placeholder="Spring in Georgia" maxLength={80} />
-      <Field label="Destination" value={destination} onChangeText={setDestination} placeholder="Tbilisi" maxLength={80} />
+      <Labelled label="Destinations">
+        {destinations.map((place, i) => (
+          <View key={i} style={styles.destination}>
+            {place.country ? <Type as="strong">{flag(place.country)}</Type> : <Icon name="map-marker" size={20} tint={color.muted} />}
+            <Type as="strong" style={styles.flex}>
+              {place.country ? `${place.name}, ${countryName(place.country)}` : place.name}
+            </Type>
+            <IconButton
+              name="close"
+              label={`Remove ${place.name}`}
+              onPress={() => setDestinations(destinations.filter((_, j) => j !== i))}
+            />
+          </View>
+        ))}
+        <Button
+          label={destinations.length > 0 ? 'Add another destination' : 'Search destinations'}
+          icon="magnify"
+          kind="plain"
+          onPress={() => setSearching(true)}
+        />
+      </Labelled>
+      {searching && (
+        <GeoSearch
+          title="Destination"
+          onClose={() => setSearching(false)}
+          onPick={({ name, country, lat, lng }) => setDestinations([...destinations, { name, country, lat, lng }])}
+        />
+      )}
       <View style={styles.pair}>
         <View style={styles.flex}>
           <DateField
@@ -56,15 +90,16 @@ export function TripForm({
           <DateField label="Last day" value={endDate} onChange={setEnd} openAt={startDate ?? undefined} />
         </View>
       </View>
-      <Labelled label={currencyLocked ? 'Currency (fixed, because the trip has expenses)' : 'Currency'}>
-        {currencyLocked ? (
-          <Choice options={[{ value: currency, label: currency }]} value={currency} onChange={() => {}} />
-        ) : (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            <Choice options={CURRENCIES.map((c) => ({ value: c, label: c }))} value={currency} onChange={setCurrency} />
-          </ScrollView>
-        )}
-      </Labelled>
+      {currencyLocked ? (
+        <Labelled label="Currency">
+          <Type as="strong">{currency}</Type>
+          <Type as="small" tint={color.muted}>
+            It cannot change once the trip has expenses.
+          </Type>
+        </Labelled>
+      ) : (
+        <CurrencyField value={currency} onChange={setCurrency} />
+      )}
       <Field
         label={`Budget in ${currency} (optional)`}
         value={budget}
@@ -72,6 +107,7 @@ export function TripForm({
         keyboardType="decimal-pad"
         placeholder="1500"
       />
+      {children}
       <ErrorNote message={problem ?? error} />
       <Button label={submitLabel} busy={busy} onPress={submit} />
     </>
@@ -80,5 +116,13 @@ export function TripForm({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  destination: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingLeft: 14,
+    borderRadius: 6,
+    backgroundColor: color.card,
+  },
   pair: { flexDirection: 'row', gap: 12 },
 });

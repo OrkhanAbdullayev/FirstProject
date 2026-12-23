@@ -6,6 +6,7 @@ import * as SecureStore from 'expo-secure-store';
 import { createContext, use, useCallback, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { Platform } from 'react-native';
 import { api, ApiError, setOnExpired, setToken } from './api';
+import { clearFiles } from './files';
 import type { User } from './types';
 
 interface Session {
@@ -47,11 +48,15 @@ const queryClient = new QueryClient({
 });
 const persistOptions = {
   maxAge: 30 * 86_400_000,
-  buster: '1',
+  /** Change this when the shape of a trip changes. */
+  buster: '2',
   dehydrateOptions: {
     // By default a failed refresh would remove the saved copy. Keep it unless
     // the server said the trip is gone.
-    shouldDehydrateQuery: ({ state }: Query) =>
+    // Passport details of other people are never written to the phone.
+    shouldDehydrateQuery: ({ state, queryKey }: Query) =>
+      queryKey[0] !== 'people' &&
+      queryKey[0] !== 'geo' &&
       state.data !== undefined && !(state.error instanceof ApiError && state.error.status === 404),
   },
 };
@@ -62,6 +67,8 @@ interface SessionContext {
   user: User | null;
   signIn: (session: Session) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Keeps the saved session in step after the name was changed on the server. */
+  rename: (name: string) => Promise<void>;
 }
 const Context = createContext<SessionContext | null>(null);
 
@@ -82,6 +89,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
     setToken(null);
     setUser(null);
     queryClient.clear();
+    clearFiles();
     await Promise.all([store.write(null), persister.removeClient()]);
   }, []);
 
@@ -103,6 +111,13 @@ export function SessionProvider({ children }: PropsWithChildren) {
         queryClient.clear();
         setToken(session.token);
         setUser(session.user);
+      },
+      async rename(name) {
+        const session = await store.read();
+        if (!session) return;
+        const renamed = { ...session, user: { ...session.user, name } };
+        await store.write(renamed);
+        setUser(renamed.user);
       },
       async signOut() {
         // Sign out on the phone even if the server cannot be told right now.

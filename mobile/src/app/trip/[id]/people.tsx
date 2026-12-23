@@ -2,14 +2,14 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, Share, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BackButton, Button, Choice, ErrorNote, Field, IconButton, SignHeader, Type } from '@/components/ui';
+import { BackButton, Button, Choice, ErrorNote, Field, Icon, IconButton, Labelled, SignHeader, Type } from '@/components/ui';
 import { api } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
-import { useAction } from '@/lib/queries';
+import { useAction, usePeople } from '@/lib/queries';
 import { useUserId } from '@/lib/session';
-import type { ShareRole, Trip } from '@/lib/types';
+import type { Person, ShareRole, Trip } from '@/lib/types';
 import { color, font } from '@/theme';
-import { TripLoader } from '@/trip/ItemScreen';
+import { TripLoader } from '@/trip/TripLoader';
 import { ROLES, SHARE_ROLES } from '@/trip/labels';
 
 export default function PeopleScreen() {
@@ -31,18 +31,19 @@ function People({ trip }: { trip: Trip }) {
   return (
     <View style={styles.screen}>
       <SignHeader left={<BackButton />}>
-        <Type as="title">{isOwner ? 'Share this trip' : 'People on this trip'}</Type>
+        <Type as="title">People on this trip</Type>
         <Type>{trip.name}</Type>
       </SignHeader>
       <ScrollView
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.content, { paddingBottom: bottom + 32 }]}>
+        <Passengers trip={trip} />
         {isOwner && <InviteByEmail trip={trip} />}
         {isOwner && <JoinCode trip={trip} />}
 
         <View style={styles.card}>
-          <Type as="heading">On this trip</Type>
+          <Type as="heading">Who can open this trip</Type>
           {trip.members.map((member) => (
             <View key={member.id} style={styles.member}>
               <View style={styles.row}>
@@ -56,7 +57,7 @@ function People({ trip }: { trip: Trip }) {
                     label={`Remove ${member.name}`}
                     tint={color.danger}
                     onPress={() =>
-                      confirm(`Remove ${member.name}?`, 'They will no longer see this trip.', 'Remove', () => void remove.run(member.id))
+                      confirm(`Remove ${member.name}?`, 'They will no longer see this trip. They stay on the passenger list until you take them off.', 'Remove', () => void remove.run(member.id))
                     }
                   />
                 ) : (
@@ -93,6 +94,59 @@ function People({ trip }: { trip: Trip }) {
   );
 }
 
+function Passengers({ trip }: { trip: Trip }) {
+  const canEdit = trip.role !== 'viewer';
+  const { data } = usePeople();
+  const add = useAction((personId: string) => api('POST', `/trips/${trip.id}/passengers`, { personId }));
+  const remove = useAction((id: string) => api('DELETE', `/trips/${trip.id}/passengers/${id}`));
+  const onTrip = (person: Person) =>
+    trip.passengers.some((p) => p.personId === person.id || (person.userId !== null && p.userId === person.userId));
+  const all = data ? [data.me, ...data.people] : [];
+  const available = all.filter((person) => !onTrip(person));
+  const askRemove = (id: string, name: string) =>
+    confirm(`Take ${name} off this trip?`, 'They are also removed from its tickets, stays and expenses.', 'Take off', () => void remove.run(id));
+
+  return (
+    <View style={styles.card}>
+      <Type as="heading">Passengers</Type>
+      {trip.passengers.map(({ id, name, personId }) => (
+        <View key={id} style={styles.row}>
+          <Icon name="account" tint={color.muted} />
+          <Type as="strong" style={styles.flex}>
+            {name}
+          </Type>
+          {personId && (
+            <IconButton
+              name="card-account-details-outline"
+              label={`Details of ${name}`}
+              onPress={() => router.push({ pathname: '/person', params: { id: personId } })}
+            />
+          )}
+          {canEdit && <IconButton name="close" label={`Take ${name} off this trip`} onPress={() => askRemove(id, name)} />}
+        </View>
+      ))}
+      <ErrorNote message={add.error ?? remove.error} />
+      {canEdit && available.length > 0 && (
+        <Labelled label="Add from your profile">
+          <Choice
+            options={available.map((p) => ({ value: p.id, label: p.name, icon: 'plus' as const }))}
+            value={null}
+            onChange={(personId) => void add.run(personId)}
+          />
+        </Labelled>
+      )}
+      {canEdit && (
+        <Button
+          label="New passenger"
+          icon="account-plus"
+          kind="plain"
+          onPress={() => router.push({ pathname: '/person', params: { tripId: trip.id } })}
+        />
+      )}
+    </View>
+  );
+}
+
 function InviteByEmail({ trip }: { trip: Trip }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<ShareRole>('editor');
@@ -105,7 +159,7 @@ function InviteByEmail({ trip }: { trip: Trip }) {
 
   return (
     <View style={styles.card}>
-      <Type as="heading">Invite a friend</Type>
+      <Type as="heading">Share with a friend</Type>
       <Type tint={color.muted}>The invitation appears in their Tripboard app when they sign in with this email. No email is sent.</Type>
       <Field
         label="Friend's email"
@@ -148,7 +202,7 @@ function JoinCode({ trip }: { trip: Trip }) {
     <View style={styles.card}>
       <Type as="heading">Trip code</Type>
       <Type tint={color.muted}>
-        Send one code to a whole group. Anyone who enters it can view the trip, including expenses. You choose who can edit.
+        Send one code to a whole group. Anyone who enters it can view the trip, including tickets and expenses. You choose who can edit.
       </Type>
       {code && (
         <Type selectable style={styles.code}>

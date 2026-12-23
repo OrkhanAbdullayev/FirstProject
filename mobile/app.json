@@ -26,6 +26,15 @@
     },
     "plugins": [
       "expo-router",
+      ["expo-camera", {
+        "cameraPermission": "Tripboard uses the camera to scan boarding passes and photograph tickets.",
+        "microphonePermission": false,
+        "recordAudioAndroid": false
+      }],
+      ["expo-image-picker", {
+        "photosPermission": "Tripboard opens the photos you pick, to attach tickets or read a boarding pass.",
+        "microphonePermission": false
+      }],
       "expo-secure-store",
       "expo-font",
       ["expo-splash-screen", { "backgroundColor": "#FFC91F", "image": "./assets/splash-icon.png", "imageWidth": 180 }]

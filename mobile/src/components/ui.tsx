@@ -184,26 +184,66 @@ export function Field({ label, style, ...props }: TextInputProps & { label: stri
   );
 }
 
+interface Option<T> {
+  value: T;
+  label: string;
+  icon?: IconName;
+}
+
 /** Pick exactly one of a few options. */
 export function Choice<T extends string>({
-  options,
   value,
-  onChange,
-  tint = () => color.ink,
+  ...props
 }: {
-  options: { value: T; label: string; icon?: IconName }[];
+  options: Option<T>[];
   value: T | null;
   onChange: (value: T) => void;
   tint?: (value: T) => string;
 }) {
+  return <Options {...props} role="radio" isOn={(option) => option === value} />;
+}
+
+/** Pick any number of options. */
+export function MultiChoice<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: Option<T>[];
+  value: T[];
+  onChange: (value: T[]) => void;
+}) {
   return (
-    <View style={styles.choice} accessibilityRole="radiogroup">
+    <Options
+      options={options}
+      role="checkbox"
+      isOn={(option) => value.includes(option)}
+      onChange={(option) => onChange(value.includes(option) ? value.filter((v) => v !== option) : [...value, option])}
+    />
+  );
+}
+
+function Options<T extends string>({
+  options,
+  isOn,
+  onChange,
+  role,
+  tint = () => color.ink,
+}: {
+  options: Option<T>[];
+  isOn: (value: T) => boolean;
+  onChange: (value: T) => void;
+  role: 'radio' | 'checkbox';
+  tint?: (value: T) => string;
+}) {
+  return (
+    <View style={styles.choice} accessibilityRole={role === 'radio' ? 'radiogroup' : undefined}>
       {options.map((option) => {
-        const on = option.value === value;
+        const on = isOn(option.value);
         return (
           <Pressable
             key={option.value}
-            accessibilityRole="radio"
+            accessibilityRole={role}
             accessibilityState={{ checked: on }}
             aria-checked={on}
             onPress={() => onChange(option.value)}
@@ -245,6 +285,57 @@ export function Empty({ icon, title, hint, children }: PropsWithChildren<{ icon:
       </Type>
       {children}
     </View>
+  );
+}
+
+/** A line that opens something else. */
+export function LinkRow({ icon, label, hint, onPress }: { icon: IconName; label: string; hint?: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.link, pressed && { opacity: 0.7 }]}>
+      <Icon name={icon} />
+      <View style={styles.flex}>
+        <Type as="strong">{label}</Type>
+        {hint && (
+          <Type as="small" tint={color.muted}>
+            {hint}
+          </Type>
+        )}
+      </View>
+      <Icon name="chevron-right" tint={color.muted} />
+    </Pressable>
+  );
+}
+
+/** A field that opens a picker instead of a keyboard. */
+export function PickField({
+  label,
+  value,
+  placeholder,
+  icon,
+  onPress,
+}: {
+  label: string;
+  value: string | null;
+  placeholder: string;
+  icon: IconName;
+  onPress: () => void;
+}) {
+  return (
+    <Labelled label={label}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${value ?? 'not set'}`}
+        onPress={onPress}
+        style={[styles.input, styles.pick]}>
+        <Icon name={icon} size={20} tint={color.muted} />
+        <Type as="strong" tint={value ? color.ink : color.muted} numberOfLines={1} style={styles.flex}>
+          {value ?? placeholder}
+        </Type>
+      </Pressable>
+    </Labelled>
   );
 }
 
@@ -298,6 +389,17 @@ const styles = StyleSheet.create({
     fontFamily: font.medium,
     fontSize: 17,
     color: color.ink,
+  },
+  pick: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  link: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minHeight: 60,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: color.card,
   },
   multiline: { minHeight: 96, textAlignVertical: 'top' },
   inputFocused: { borderColor: color.ink },

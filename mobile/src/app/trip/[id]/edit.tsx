@@ -2,9 +2,10 @@ import { router } from 'expo-router';
 import { Button, ErrorNote, FormScreen, goBack } from '@/components/ui';
 import { api } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
+import { costOf } from '@/lib/plan';
 import { useAction } from '@/lib/queries';
 import type { Trip, TripInput } from '@/lib/types';
-import { TripLoader } from '@/trip/ItemScreen';
+import { TripLoader } from '@/trip/TripLoader';
 import { TripForm } from '@/trip/TripForm';
 
 export default function EditTrip() {
@@ -22,7 +23,7 @@ function Edit({ trip }: { trip: Trip }) {
       <TripForm
         initial={trip}
         submitLabel="Save trip"
-        currencyLocked={trip.expenses.length > 0}
+        currencyLocked={trip.items.some((item) => costOf(item) > 0)}
         busy={save.busy}
         error={save.error}
         onSubmit={async (input) => {
@@ -38,7 +39,7 @@ function Edit({ trip }: { trip: Trip }) {
             onPress={() =>
               confirm(
                 'Delete this trip?',
-                'Its tickets, places and expenses will be gone for everyone on it.',
+                'Its plan, tickets and expenses will be gone for everyone on it.',
                 'Delete',
                 () => void remove.run(),
               )

@@ -1,26 +1,45 @@
 import { router } from 'expo-router';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { Button, Icon, IconButton, Type } from '@/components/ui';
+import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Button, ErrorNote, Icon, Type } from '@/components/ui';
+import { api } from '@/lib/api';
+import { confirm } from '@/lib/confirm';
 import { parts, shortMonth, today, weekday } from '@/lib/dates';
-import { buildPlan, type PlanDay, type Stop } from '@/lib/plan';
+import { arrange, buildPlan, mapsRoute, titleOf, withoutDay, type PlanDay, type PlanStop } from '@/lib/plan';
+import { useAction } from '@/lib/queries';
 import type { Trip } from '@/lib/types';
 import { color } from '@/theme';
-import { MODES } from './labels';
-import { PlaceRow } from './PlacesTab';
+import { iconOf, MODES } from './labels';
+import { ActivityRow, openItem, type RowProps, type TabProps } from './shared';
 
-export function PlanTab({ trip, canEdit }: { trip: Trip; canEdit: boolean }) {
-  const unplanned = trip.places.filter((p) => !p.day);
+export function PlanTab({ trip, canEdit, openMenu }: TabProps) {
+  const waiting = withoutDay(trip.items);
   return (
     <>
+      {canEdit && <Button label="Add to the plan" icon="plus" onPress={() => openMenu()} />}
+      {canEdit && <FillPlan trip={trip} />}
       {buildPlan(trip).map((day) => (
-        <Day key={day.date} day={day} trip={trip} canEdit={canEdit} />
+        <Day key={day.date} day={day} trip={trip} canEdit={canEdit} onAdd={() => openMenu(day.date)} />
       ))}
-      {unplanned.length > 0 && (
-        <View style={styles.unplanned}>
-          <Type as="heading">Places without a day</Type>
-          {unplanned.map((place) => (
-            <PlaceRow key={place.id} place={place} tripId={trip.id} canEdit={canEdit} />
-          ))}
+      {waiting.length > 0 && (
+        <View style={styles.waiting}>
+          <Type as="heading">No day chosen yet</Type>
+          {waiting.map((item) =>
+            item.kind === 'activity' ? (
+              <ActivityRow key={item.id} item={item} trip={trip} canEdit={canEdit} />
+            ) : (
+              <Pressable
+                key={item.id}
+                accessibilityRole={canEdit ? 'button' : undefined}
+                disabled={!canEdit}
+                onPress={() => openItem(trip, item)}
+                style={styles.plain}>
+                <Icon name={iconOf(item)} tint={color.muted} />
+                <Type as="strong" style={styles.flex}>
+                  {titleOf(item)}
+                </Type>
+              </Pressable>
+            ),
+          )}
         </View>
       )}
       {canEdit && (
@@ -35,8 +54,39 @@ export function PlanTab({ trip, canEdit }: { trip: Trip; canEdit: boolean }) {
   );
 }
 
-function Day({ day, trip, canEdit }: { day: PlanDay; trip: Trip; canEdit: boolean }) {
+/** Offers to give a day to the activities that have none. */
+function FillPlan({ trip }: { trip: Trip }) {
+  const { placed, left } = arrange(trip, today());
+  const fill = useAction(() => api('POST', `/trips/${trip.id}/schedule`, { items: placed }));
+  if (placed.length === 0) return <ErrorNote message={fill.error} />;
+  const count = placed.length === 1 ? '1 activity' : `${placed.length} activities`;
+  return (
+    <>
+      <Button
+        label={`Plan ${count} for me`}
+        icon="calendar-check"
+        kind="sign"
+        busy={fill.busy}
+        onPress={() =>
+          confirm(
+            `Plan ${count}?`,
+            `Each gets a day and time around your transport and what is already planned. You can change them later.${
+              left > 0 ? ` There is no room for ${left} more.` : ''
+            }`,
+            'Plan',
+            () => void fill.run(),
+            false,
+          )
+        }
+      />
+      <ErrorNote message={fill.error} />
+    </>
+  );
+}
+
+function Day({ day, trip, canEdit, onAdd }: RowProps & { day: PlanDay; onAdd: () => void }) {
   const isToday = day.date === today();
+  const route = mapsRoute(trip, day);
   return (
     <View style={styles.day}>
       <View style={[styles.date, isToday && styles.dateToday]}>
@@ -56,58 +106,72 @@ function Day({ day, trip, canEdit }: { day: PlanDay; trip: Trip; canEdit: boolea
             </Type>
           </Type>
           {canEdit && (
-            <IconButton
-              name="map-marker-plus-outline"
-              label={`Add a place on ${weekday(day.date)} ${parts(day.date).day}`}
-              onPress={() => router.push({ pathname: '/trip/[id]/place', params: { id: trip.id, day: day.date } })}
-            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Add to ${weekday(day.date)} ${parts(day.date).day}`}
+              onPress={onAdd}
+              style={({ pressed }) => [styles.add, pressed && { opacity: 0.6 }]}>
+              <Icon name="plus" size={18} />
+              <Type as="small">Add</Type>
+            </Pressable>
           )}
         </View>
         {day.stops.length === 0 && <Type tint={color.muted}>Nothing planned</Type>}
         {day.stops.map((stop) =>
-          stop.kind === 'place' ? (
-            <PlaceRow key={stop.place.id} place={stop.place} tripId={trip.id} canEdit={canEdit} time={stop.time} />
+          stop.kind === 'activity' ? (
+            <ActivityRow key={stop.item.id} item={stop.item} trip={trip} canEdit={canEdit} />
           ) : (
-            <Ride key={stop.kind + stop.ticket.id} stop={stop} tripId={trip.id} canEdit={canEdit} />
+            <Leg key={stop.kind + stop.item.id} stop={stop} trip={trip} canEdit={canEdit} />
           ),
+        )}
+        {day.nights.map((stay) => (
+          <View key={stay.id} style={styles.night}>
+            <Icon name="weather-night" size={16} tint={color.muted} />
+            <Type as="small" tint={color.muted}>
+              Night at {stay.title}
+            </Type>
+          </View>
+        ))}
+        {route && (
+          <Button label="Day route in Google Maps" icon="directions" kind="plain" onPress={() => void Linking.openURL(route)} />
         )}
       </View>
     </View>
   );
 }
 
-function Ride({
-  stop,
-  tripId,
-  canEdit,
-}: {
-  stop: Extract<Stop, { kind: 'departure' | 'arrival' }>;
-  tripId: string;
-  canEdit: boolean;
-}) {
-  const { ticket, kind, time } = stop;
-  const mode = MODES[ticket.mode];
-  const arrivesToday = kind === 'departure' && ticket.arrivesAt?.slice(0, 10) === ticket.departsAt.slice(0, 10);
+/** A departure, arrival, check-in or check-out. */
+function Leg({ stop, trip, canEdit }: RowProps & { stop: Exclude<PlanStop, { kind: 'activity' }> }) {
+  const { kind, time, item } = stop;
+  const ride = item.kind === 'transport' ? item : null;
+  const title = {
+    departure: titleOf(item),
+    arrival: `Arrive in ${ride?.destination || 'the next place'}`,
+    'check-in': `Check in at ${item.title}`,
+    'check-out': `Check out of ${item.title}`,
+  }[kind];
+  const facts = kind === 'departure' && ride ? [ride.number, ride.seat && `Seat ${ride.seat}`].filter(Boolean).join(', ') : '';
+  const sameDay = kind === 'departure' && item.endTime && (!item.endDate || item.endDate === item.date);
   return (
     <Pressable
       accessibilityRole={canEdit ? 'button' : undefined}
       disabled={!canEdit}
-      onPress={() => router.push({ pathname: '/trip/[id]/ticket', params: { id: tripId, itemId: ticket.id } })}
-      style={[styles.ride, { backgroundColor: mode.tint }]}>
-      <Icon name={mode.icon} size={22} tint="#FFFFFF" />
+      onPress={() => openItem(trip, item)}
+      style={[styles.leg, { backgroundColor: ride ? MODES[ride.mode].tint : color.inkSoft }]}>
+      <Icon name={iconOf(item)} tint="#FFFFFF" />
       <View style={styles.flex}>
         <Type as="strong" tint="#FFFFFF">
-          {kind === 'departure' ? `${ticket.origin} to ${ticket.destination}` : `Arrive in ${ticket.destination}`}
+          {title}
         </Type>
-        {kind === 'departure' && (ticket.number || ticket.seat) ? (
+        {facts !== '' && (
           <Type as="small" tint="#FFFFFF">
-            {[ticket.number, ticket.seat && `Seat ${ticket.seat}`].filter(Boolean).join(', ')}
+            {facts}
           </Type>
-        ) : null}
+        )}
       </View>
       <Type as="heading" tint="#FFFFFF">
         {time}
-        {arrivesToday ? `–${ticket.arrivesAt!.slice(11)}` : ''}
+        {sameDay ? `–${item.endTime}` : ''}
       </Type>
     </Pressable>
   );
@@ -118,9 +182,12 @@ const styles = StyleSheet.create({
   day: { flexDirection: 'row', gap: 14 },
   date: { width: 48, alignItems: 'center', alignSelf: 'flex-start', paddingVertical: 6, borderRadius: 6 },
   dateToday: { backgroundColor: color.sign },
-  dateNumber: { fontSize: 32, lineHeight: 34 },
+  dateNumber: { fontSize: 32, lineHeight: 36 },
   stops: { flex: 1, gap: 8, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: color.line },
   dayHead: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
-  ride: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 6 },
-  unplanned: { gap: 10, marginVertical: 10 },
+  add: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingHorizontal: 8 },
+  leg: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 6 },
+  night: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  waiting: { gap: 10, marginVertical: 10 },
+  plain: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, padding: 14, borderRadius: 6, backgroundColor: color.card },
 });

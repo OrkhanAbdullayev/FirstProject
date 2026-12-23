@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import cors from 'cors';
-import express, { type ErrorRequestHandler, type Request } from 'express';
+import express, { type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { hashPassword, hashToken, newJoinCode, newToken, verifyPassword } from './auth.ts';
 import { transaction } from './db.ts';
+import { findAirports, search } from './geo.ts';
+import { fileType, readBoardingPasses } from './scan.ts';
 import * as schemas from './schemas.ts';
 
 type Row = Record<string, SQLInputValue>;
@@ -21,51 +23,18 @@ class HttpError extends Error {
   }
 }
 
-const TRIP_COLUMNS = `t.id, t.name, t.destination, t.start_date AS startDate, t.end_date AS endDate,
+const TRIP_COLUMNS = `t.id, t.name, t.destinations, t.start_date AS startDate, t.end_date AS endDate,
   t.currency, t.budget`;
 
-/** The three kinds of trip content share the same create/update/delete routes. */
-const ITEMS = {
-  tickets: {
-    schema: schemas.ticket,
-    columns: {
-      mode: 'mode',
-      origin: 'origin',
-      destination: 'destination',
-      departsAt: 'departs_at',
-      arrivesAt: 'arrives_at',
-      carrier: 'carrier',
-      number: 'number',
-      seat: 'seat',
-      bookingRef: 'booking_ref',
-      notes: 'notes',
-    },
-    order: 'departs_at',
-  },
-  places: {
-    schema: schemas.place,
-    columns: {
-      name: 'name',
-      address: 'address',
-      notes: 'notes',
-      day: 'day',
-      time: 'time',
-      visited: 'visited',
-    },
-    order: 'day IS NULL, day, time IS NULL, time, name',
-  },
-  expenses: {
-    schema: schemas.expense,
-    columns: {
-      title: 'title',
-      amount: 'amount',
-      category: 'category',
-      date: 'date',
-      paidBy: 'paid_by',
-    },
-    order: 'date DESC, rowid DESC',
-  },
-} as const;
+const ITEM_COLUMNS = `id, kind, title, date, time, end_date AS endDate, end_time AS endTime, address,
+  booking_ref AS bookingRef, notes, price, extras, paid_by AS paidBy, paid_on AS paidOn, done, details`;
+
+const PERSON_COLUMNS = `d.phone, d.email, d.birth_date AS birthDate, d.nationality,
+  d.passport_number AS passportNumber, d.passport_expiry AS passportExpiry,
+  d.frequent_flyer AS frequentFlyer, d.notes`;
+
+const MAX_FILE = 10 * 1024 * 1024;
+const MAX_TRIP_FILES = 300 * 1024 * 1024;
 
 export interface AppOptions {
   /** Attempts allowed per IP in 15 minutes on password and join-code routes. */
@@ -136,8 +105,32 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
     return { user, role, tripId: String(req.params.tripId) };
   }
 
-  const isMember = (tripId: string, userId: string) =>
-    get('SELECT 1 FROM members WHERE trip_id = ? AND user_id = ?', tripId, userId) !== undefined;
+  /** Everyone on a trip travels on it, until someone takes them off the list. */
+  function addPassenger(tripId: string, name: SQLInputValue, userId: SQLInputValue, personId: SQLInputValue = null) {
+    run(
+      `INSERT INTO passengers (id, trip_id, name, user_id, person_id) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (trip_id, user_id) DO NOTHING`,
+      randomUUID(),
+      tripId,
+      name,
+      userId,
+      personId,
+    );
+  }
+
+  /** Copies someone from the caller's own profile onto a trip. */
+  function addPerson(tripId: string, personId: string, ownerId: string) {
+    const person = get('SELECT name, user_id FROM people WHERE id = ? AND owner_id = ?', personId, ownerId);
+    if (!person) throw new HttpError(404, 'This passenger is not in your profile');
+    if (get('SELECT 1 FROM passengers WHERE trip_id = ? AND person_id = ?', tripId, personId)) return;
+    addPassenger(tripId, person.name!, person.user_id!, personId);
+  }
+
+  const upload = express.raw({ type: () => true, limit: MAX_FILE });
+  function uploaded(req: Request): Buffer {
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'The file is empty');
+    return req.body;
+  }
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
@@ -159,6 +152,7 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
       password,
     );
     if (added.changes === 0) throw new HttpError(409, 'An account with this email already exists');
+    run('INSERT INTO people (id, owner_id, user_id, name, email) VALUES (?, ?, ?, ?, ?)', randomUUID(), id, id, body.name, body.email);
     res.status(201).json({ token: startSession(id), user: { id, name: body.name, email: body.email } });
   });
 
@@ -186,6 +180,8 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
         user.id,
       );
       run('DELETE FROM invites WHERE email = ?', user.email);
+      run('DELETE FROM person_requests WHERE email = ?', user.email);
+      run("UPDATE passengers SET name = 'Former member' WHERE user_id = ?", user.id);
       run('DELETE FROM users WHERE id = ?', user.id);
     });
     res.status(204).end();
@@ -193,21 +189,28 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
 
   // ---- Trips ----
 
+  const withDestinations = (row: Row) => ({ ...row, destinations: JSON.parse(row.destinations as string) });
+
   app.get('/trips', (req, res) => {
     const user = currentUser(req);
     res.json({
       trips: all(
         `SELECT ${TRIP_COLUMNS}, m.role,
-           (SELECT COUNT(*) FROM members x WHERE x.trip_id = t.id) AS memberCount
+           (SELECT COUNT(*) FROM passengers x WHERE x.trip_id = t.id) AS passengerCount
          FROM trips t JOIN members m ON m.trip_id = t.id
          WHERE m.user_id = ? ORDER BY t.start_date, t.name`,
         user.id,
-      ),
+      ).map(withDestinations),
       invites: all(
-        `SELECT i.id, i.role, t.name AS tripName, t.destination, t.start_date AS startDate,
+        `SELECT i.id, i.role, t.name AS tripName, t.destinations, t.start_date AS startDate,
            t.end_date AS endDate, u.name AS invitedBy
          FROM invites i JOIN trips t ON t.id = i.trip_id JOIN users u ON u.id = i.invited_by
          WHERE i.email = ? ORDER BY t.start_date`,
+        user.email,
+      ).map(withDestinations),
+      personRequests: all(
+        `SELECT r.id, u.name FROM person_requests r JOIN users u ON u.id = r.from_user
+         WHERE r.email = ? ORDER BY u.name`,
         user.email,
       ),
     });
@@ -216,54 +219,84 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
   app.post('/trips', (req, res) => {
     const user = currentUser(req);
     const body = schemas.trip.parse(req.body);
+    const { personIds } = schemas.newTripPeople.parse(req.body);
     const id = randomUUID();
     transaction(db, () => {
       run(
-        `INSERT INTO trips (id, name, destination, start_date, end_date, currency, budget)
+        `INSERT INTO trips (id, name, destinations, start_date, end_date, currency, budget)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         id,
         body.name,
-        body.destination,
+        JSON.stringify(body.destinations),
         body.startDate,
         body.endDate,
         body.currency,
         body.budget,
       );
       run(`INSERT INTO members VALUES (?, ?, 'owner')`, id, user.id);
+      addPassenger(id, user.name!, user.id);
+      for (const personId of personIds) addPerson(id, personId, user.id);
     });
     res.status(201).json({ id });
   });
 
   app.get('/trips/:tripId', (req, res) => {
-    const { role, tripId } = requireRole(req, 'viewer');
+    const { user, role, tripId } = requireRole(req, 'viewer');
     const trip = get(`SELECT ${TRIP_COLUMNS}, t.join_code AS joinCode FROM trips t WHERE t.id = ?`, tripId)!;
-    const list = (table: keyof typeof ITEMS) => {
-      const { columns, order } = ITEMS[table];
-      const select = Object.entries(columns).map(([key, column]) => `${column} AS ${key}`);
-      return all(`SELECT id, ${select.join(', ')} FROM ${table} WHERE trip_id = ? ORDER BY ${order}`, tripId);
-    };
-    const members = all(
-      `SELECT u.id, u.name, m.role FROM members m JOIN users u ON u.id = m.user_id
-       WHERE m.trip_id = ? ORDER BY m.role = 'owner' DESC, u.name`,
-      tripId,
-    );
-    const names = new Map(
-      all(
-        'SELECT DISTINCT u.id, u.name FROM expenses e JOIN users u ON u.id = e.paid_by WHERE e.trip_id = ?',
-        tripId,
-      ).map((u) => [u.id, u.name]),
-    );
     const isOwner = role === 'owner';
+
+    const group = (rows: Row[], pick: (row: Row) => unknown) => {
+      const groups = new Map<unknown, unknown[]>();
+      for (const row of rows) groups.set(row.itemId, [...(groups.get(row.itemId) ?? []), pick(row)]);
+      return groups;
+    };
+    const travellers = group(
+      all(
+        `SELECT ip.item_id AS itemId, ip.passenger_id AS id FROM item_passengers ip
+         JOIN items i ON i.id = ip.item_id WHERE i.trip_id = ?`,
+        tripId,
+      ),
+      (row) => row.id,
+    );
+    const files = group(
+      all(
+        `SELECT f.item_id AS itemId, f.id, f.name, f.type, f.size FROM files f
+         JOIN items i ON i.id = f.item_id WHERE i.trip_id = ? ORDER BY f.rowid`,
+        tripId,
+      ),
+      ({ itemId: _, ...file }) => file,
+    );
+
     res.json({
-      ...trip,
+      ...withDestinations(trip),
       joinCode: isOwner ? trip.joinCode : null,
       role,
-      members,
+      members: all(
+        `SELECT u.id, u.name, m.role FROM members m JOIN users u ON u.id = m.user_id
+         WHERE m.trip_id = ? ORDER BY m.role = 'owner' DESC, u.name`,
+        tripId,
+      ),
       invites: isOwner ? all('SELECT id, email, role FROM invites WHERE trip_id = ? ORDER BY email', tripId) : [],
-      tickets: list('tickets'),
-      places: list('places').map((p) => ({ ...p, visited: p.visited === 1 })),
-      // Includes people who have since left the trip.
-      expenses: list('expenses').map((e) => ({ ...e, paidByName: names.get(e.paidBy!) ?? null })),
+      // personId is only for the member whose profile the passenger comes from.
+      passengers: all(
+        `SELECT p.id, p.name, p.user_id AS userId, d.id AS personId
+         FROM passengers p LEFT JOIN people d ON d.id = p.person_id AND d.owner_id = ?
+         WHERE p.trip_id = ? ORDER BY p.rowid`,
+        user.id,
+        tripId,
+      ),
+      items: all(
+        `SELECT ${ITEM_COLUMNS} FROM items WHERE trip_id = ?
+         ORDER BY date IS NULL, date, time IS NULL, time, rowid`,
+        tripId,
+      ).map(({ details, extras, done, ...item }) => ({
+        ...item,
+        ...JSON.parse(details as string),
+        extras: JSON.parse(extras as string),
+        done: done === 1,
+        passengerIds: travellers.get(item.id) ?? [],
+        files: files.get(item.id) ?? [],
+      })),
     });
   });
 
@@ -271,14 +304,15 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
     const { tripId } = requireRole(req, 'editor');
     const body = schemas.trip.parse(req.body);
     const current = get('SELECT currency FROM trips WHERE id = ?', tripId)!;
-    if (body.currency !== current.currency && get('SELECT 1 FROM expenses WHERE trip_id = ?', tripId)) {
+    const priced = "SELECT 1 FROM items WHERE trip_id = ? AND (price IS NOT NULL OR extras != '[]')";
+    if (body.currency !== current.currency && get(priced, tripId)) {
       throw new HttpError(409, 'The currency cannot change once the trip has expenses');
     }
     run(
-      `UPDATE trips SET name = ?, destination = ?, start_date = ?, end_date = ?, currency = ?, budget = ?
+      `UPDATE trips SET name = ?, destinations = ?, start_date = ?, end_date = ?, currency = ?, budget = ?
        WHERE id = ?`,
       body.name,
-      body.destination,
+      JSON.stringify(body.destinations),
       body.startDate,
       body.endDate,
       body.currency,
@@ -294,55 +328,326 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
     res.status(204).end();
   });
 
-  // ---- Tickets, places and expenses ----
+  // ---- Items: transport, stays, activities and other expenses ----
 
-  for (const [table, { schema, columns }] of Object.entries(ITEMS)) {
-    const keys = Object.keys(columns);
-    const names = Object.values(columns);
-
-    const values = (req: Request, tripId: string, itemId?: string) => {
-      const body = schema.parse(req.body) as Record<string, string | number | boolean | null>;
-      if (typeof body.paidBy === 'string' && !isMember(tripId, body.paidBy)) {
-        // Someone who has left keeps the expenses they already paid for.
-        const unchanged = itemId && get('SELECT 1 FROM expenses WHERE id = ? AND paid_by = ?', itemId, body.paidBy);
-        if (!unchanged) throw new HttpError(400, 'Choose who paid from the people on this trip');
+  function saveItem(req: Request, tripId: string, id: string, isNew: boolean) {
+    const {
+      kind, title, date, time, endDate, endTime, address, bookingRef, notes, price, extras,
+      paidBy, paidOn, passengerIds, done, ...details
+    } = schemas.item.parse(req.body);
+    const onTrip = new Set(all('SELECT id FROM passengers WHERE trip_id = ?', tripId).map((p) => p.id));
+    if ([...passengerIds, ...(paidBy ? [paidBy] : [])].some((p) => !onTrip.has(p))) {
+      throw new HttpError(400, 'Choose passengers who are on this trip');
+    }
+    if ('stops' in details && details.route === 'direct') details.stops = [];
+    transaction(db, () => {
+      if (isNew) {
+        run(`INSERT INTO items (id, trip_id, kind, title, details) VALUES (?, ?, ?, '', '')`, id, tripId, kind);
       }
-      return keys.map((key) => {
-        const value = body[key]!;
-        return typeof value === 'boolean' ? Number(value) : value;
-      });
-    };
-
-    app.post(`/trips/:tripId/${table}`, (req, res) => {
-      const { tripId } = requireRole(req, 'editor');
-      const id = randomUUID();
-      run(
-        `INSERT INTO ${table} (id, trip_id, ${names.join(', ')}) VALUES (?, ?, ${names.map(() => '?').join(', ')})`,
-        id,
-        tripId,
-        ...values(req, tripId),
-      );
-      res.status(201).json({ id });
-    });
-
-    app.put(`/trips/:tripId/${table}/:itemId`, (req, res) => {
-      const { tripId } = requireRole(req, 'editor');
       const updated = run(
-        `UPDATE ${table} SET ${names.map((n) => `${n} = ?`).join(', ')} WHERE id = ? AND trip_id = ?`,
-        ...values(req, tripId, req.params.itemId),
-        req.params.itemId,
-        tripId,
+        `UPDATE items SET kind = ?, title = ?, date = ?, time = ?, end_date = ?, end_time = ?, address = ?,
+           booking_ref = ?, notes = ?, price = ?, extras = ?, paid_by = ?, paid_on = ?, done = ?, details = ?
+         WHERE id = ? AND trip_id = ?`,
+        kind, title, date, time, endDate, endTime, address, bookingRef, notes, price, JSON.stringify(extras),
+        paidBy, paidOn, Number(done), JSON.stringify(details), id, tripId,
       );
       if (updated.changes === 0) throw new HttpError(404, 'This was already deleted');
-      res.status(204).end();
-    });
-
-    app.delete(`/trips/:tripId/${table}/:itemId`, (req, res) => {
-      const { tripId } = requireRole(req, 'editor');
-      run(`DELETE FROM ${table} WHERE id = ? AND trip_id = ?`, req.params.itemId, tripId);
-      res.status(204).end();
+      run('DELETE FROM item_passengers WHERE item_id = ?', id);
+      for (const passengerId of new Set(passengerIds)) run('INSERT INTO item_passengers VALUES (?, ?)', id, passengerId);
     });
   }
+
+  app.post('/trips/:tripId/items', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    const id = randomUUID();
+    saveItem(req, tripId, id, true);
+    res.status(201).json({ id });
+  });
+
+  app.put('/trips/:tripId/items/:itemId', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    saveItem(req, tripId, String(req.params.itemId), false);
+    res.status(204).end();
+  });
+
+  app.put('/trips/:tripId/items/:itemId/done', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    const { done } = schemas.done.parse(req.body);
+    run('UPDATE items SET done = ? WHERE id = ? AND trip_id = ?', Number(done), String(req.params.itemId), tripId);
+    res.status(204).end();
+  });
+
+  app.delete('/trips/:tripId/items/:itemId', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    run('DELETE FROM items WHERE id = ? AND trip_id = ?', String(req.params.itemId), tripId);
+    res.status(204).end();
+  });
+
+  /** Gives several items a day at once. */
+  app.post('/trips/:tripId/schedule', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    const { items } = schemas.schedule.parse(req.body);
+    transaction(db, () => {
+      for (const item of items) {
+        run('UPDATE items SET date = ?, time = ? WHERE id = ? AND trip_id = ?', item.date, item.time, item.id, tripId);
+      }
+    });
+    res.status(204).end();
+  });
+
+  // ---- Files ----
+
+  const editorsOnly: RequestHandler = (req, _res, next) => {
+    requireRole(req, 'editor');
+    next();
+  };
+
+  app.post('/trips/:tripId/items/:itemId/files', editorsOnly, upload, (req, res) => {
+    const tripId = String(req.params.tripId);
+    const itemId = String(req.params.itemId);
+    if (!get('SELECT 1 FROM items WHERE id = ? AND trip_id = ?', itemId, tripId)) {
+      throw new HttpError(404, 'This was already deleted');
+    }
+    const data = uploaded(req);
+    const type = fileType(data);
+    if (!type) throw new HttpError(400, 'Only PDF files and photos can be attached');
+    const { used } = get(
+      `SELECT COALESCE(SUM(f.size), 0) AS used FROM files f JOIN items i ON i.id = f.item_id WHERE i.trip_id = ?`,
+      tripId,
+    ) as { used: number };
+    if (used + data.length > MAX_TRIP_FILES) throw new HttpError(413, 'This trip has no space left for files');
+    const name = String(req.query.name ?? '').replace(/[\p{C}/\\]/gu, '').trim().slice(0, 120) || 'Ticket';
+    const id = randomUUID();
+    run('INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)', id, itemId, name, type, data.length, data);
+    res.status(201).json({ id });
+  });
+
+  app.get('/trips/:tripId/files/:fileId', (req, res) => {
+    const { tripId } = requireRole(req, 'viewer');
+    const file = get(
+      'SELECT f.name, f.type, f.data FROM files f JOIN items i ON i.id = f.item_id WHERE f.id = ? AND i.trip_id = ?',
+      String(req.params.fileId),
+      tripId,
+    );
+    if (!file) throw new HttpError(404, 'This file was deleted');
+    res.set({
+      'Content-Type': file.type as string,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name as string)}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(Buffer.from(file.data as Uint8Array));
+  });
+
+  app.delete('/trips/:tripId/files/:fileId', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    run(
+      'DELETE FROM files WHERE id = ? AND item_id IN (SELECT id FROM items WHERE trip_id = ?)',
+      String(req.params.fileId),
+      tripId,
+    );
+    res.status(204).end();
+  });
+
+  const signedIn: RequestHandler = (req, _res, next) => {
+    currentUser(req);
+    next();
+  };
+
+  /** Reads the barcode in a photo or screenshot of a boarding pass. Nothing is stored. */
+  app.post('/scan', signedIn, upload, async (req, res) => {
+    const data = uploaded(req);
+    const type = fileType(data);
+    if (type !== 'image/jpeg' && type !== 'image/png') {
+      throw new HttpError(400, 'Use a photo or screenshot of the boarding pass');
+    }
+    res.json({ codes: await readBoardingPasses(data) });
+  });
+
+  // ---- Passengers of a trip ----
+
+  app.post('/trips/:tripId/passengers', (req, res) => {
+    const { user, tripId } = requireRole(req, 'editor');
+    const { personId } = schemas.passenger.parse(req.body);
+    addPerson(tripId, personId, user.id);
+    res.status(204).end();
+  });
+
+  app.delete('/trips/:tripId/passengers/:passengerId', (req, res) => {
+    const { tripId } = requireRole(req, 'editor');
+    run('DELETE FROM passengers WHERE id = ? AND trip_id = ?', String(req.params.passengerId), tripId);
+    res.status(204).end();
+  });
+
+  // ---- People in a profile ----
+
+  app.get('/people', (req, res) => {
+    const user = currentUser(req);
+    const people = all(
+      // A connected person keeps their own details up to date, so read theirs.
+      `SELECT p.id, p.user_id AS userId, COALESCE(u.name, p.name) AS name, ${PERSON_COLUMNS}
+       FROM people p
+       LEFT JOIN users u ON u.id = p.user_id
+       JOIN people d ON d.id = CASE WHEN p.user_id IS NULL THEN p.id
+         ELSE (SELECT s.id FROM people s WHERE s.owner_id = p.user_id AND s.user_id = p.user_id) END
+       WHERE p.owner_id = ? ORDER BY name`,
+      user.id,
+    );
+    res.json({
+      me: people.find((p) => p.userId === user.id),
+      people: people.filter((p) => p.userId !== user.id),
+      sentRequests: all('SELECT id, email FROM person_requests WHERE from_user = ? ORDER BY email', user.id),
+      sharedWith: all(
+        `SELECT u.id, u.name FROM people p JOIN users u ON u.id = p.owner_id
+         WHERE p.user_id = ? AND p.owner_id != ? ORDER BY u.name`,
+        user.id,
+        user.id,
+      ),
+    });
+  });
+
+  function updatePerson(id: SQLInputValue, body: z.infer<typeof schemas.person>) {
+    run(
+      `UPDATE people SET name = ?, phone = ?, email = ?, birth_date = ?, nationality = ?, passport_number = ?,
+         passport_expiry = ?, frequent_flyer = ?, notes = ? WHERE id = ?`,
+      body.name, body.phone, body.email, body.birthDate, body.nationality, body.passportNumber,
+      body.passportExpiry, body.frequentFlyer, body.notes, id,
+    );
+  }
+
+  app.put('/me', (req, res) => {
+    const user = currentUser(req);
+    const body = schemas.person.parse(req.body);
+    transaction(db, () => {
+      updatePerson(get('SELECT id FROM people WHERE owner_id = ? AND user_id = ?', user.id, user.id)!.id!, body);
+      run('UPDATE users SET name = ? WHERE id = ?', body.name, user.id);
+      run('UPDATE passengers SET name = ? WHERE user_id = ?', body.name, user.id);
+    });
+    res.status(204).end();
+  });
+
+  app.post('/people', (req, res) => {
+    const user = currentUser(req);
+    const body = schemas.person.parse(req.body);
+    const id = randomUUID();
+    transaction(db, () => {
+      run('INSERT INTO people (id, owner_id, name) VALUES (?, ?, ?)', id, user.id, body.name);
+      updatePerson(id, body);
+    });
+    res.status(201).json({ id });
+  });
+
+  app.put('/people/:personId', (req, res) => {
+    const user = currentUser(req);
+    const body = schemas.person.parse(req.body);
+    const id = String(req.params.personId);
+    if (!get('SELECT 1 FROM people WHERE id = ? AND owner_id = ? AND user_id IS NULL', id, user.id)) {
+      throw new HttpError(404, 'You can only change passengers you filled in yourself');
+    }
+    transaction(db, () => {
+      updatePerson(id, body);
+      run('UPDATE passengers SET name = ? WHERE person_id = ?', body.name, id);
+    });
+    res.status(204).end();
+  });
+
+  app.delete('/people/:personId', (req, res) => {
+    const user = currentUser(req);
+    run(
+      'DELETE FROM people WHERE id = ? AND owner_id = ? AND (user_id IS NULL OR user_id != owner_id)',
+      String(req.params.personId),
+      user.id,
+    );
+    res.status(204).end();
+  });
+
+  /** Stops someone from seeing the caller's travel details. */
+  app.delete('/me/shared-with/:userId', (req, res) => {
+    const user = currentUser(req);
+    if (req.params.userId === user.id) throw new HttpError(400, 'This is your own profile');
+    run('DELETE FROM people WHERE owner_id = ? AND user_id = ?', String(req.params.userId), user.id);
+    res.status(204).end();
+  });
+
+  app.post('/people/requests', (req, res) => {
+    const user = currentUser(req);
+    const { email } = schemas.personRequest.parse(req.body);
+    if (email === user.email) throw new HttpError(400, 'You are already in your own profile');
+    const connected = get(
+      'SELECT 1 FROM people p JOIN users u ON u.id = p.user_id WHERE p.owner_id = ? AND u.email = ?',
+      user.id,
+      email,
+    );
+    if (connected) throw new HttpError(409, 'This person is already in your profile');
+    // The answer is the same whether or not the email has an account.
+    run('INSERT INTO person_requests VALUES (?, ?, ?) ON CONFLICT DO NOTHING', randomUUID(), user.id, email);
+    res.status(204).end();
+  });
+
+  app.delete('/people/requests/:requestId', (req, res) => {
+    const user = currentUser(req);
+    run('DELETE FROM person_requests WHERE id = ? AND from_user = ?', String(req.params.requestId), user.id);
+    res.status(204).end();
+  });
+
+  app.post('/people/requests/:requestId/accept', (req, res) => {
+    const user = currentUser(req);
+    transaction(db, () => {
+      const request = get(
+        'SELECT * FROM person_requests WHERE id = ? AND email = ?',
+        String(req.params.requestId),
+        user.email,
+      );
+      if (!request) throw new HttpError(404, 'This request is no longer available');
+      run(
+        'INSERT INTO people (id, owner_id, user_id, name) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        randomUUID(),
+        request.from_user!,
+        user.id,
+        user.name!,
+      );
+      run('DELETE FROM person_requests WHERE id = ?', request.id!);
+    });
+    res.status(204).end();
+  });
+
+  app.post('/people/requests/:requestId/decline', (req, res) => {
+    const user = currentUser(req);
+    run('DELETE FROM person_requests WHERE id = ? AND email = ?', String(req.params.requestId), user.email);
+    res.status(204).end();
+  });
+
+  // ---- Places in the world ----
+
+  app.get('/geo', signedIn, (req, res) => {
+    res.json({ results: search(String(req.query.q ?? '').slice(0, 80), req.query.airports === '1') });
+  });
+
+  app.get('/geo/airports', signedIn, (req, res) => {
+    res.json({ results: findAirports(String(req.query.codes ?? '').split(',').slice(0, 20)) });
+  });
+
+  app.get('/visits', (req, res) => {
+    const user = currentUser(req);
+    res.json({ visits: all('SELECT id, name, country, lat, lng FROM visits WHERE user_id = ? ORDER BY name', user.id) });
+  });
+
+  app.post('/visits', (req, res) => {
+    const user = currentUser(req);
+    const body = schemas.visit.parse(req.body);
+    run(
+      'INSERT INTO visits VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      randomUUID(), user.id, body.name, body.country, body.lat, body.lng,
+    );
+    res.status(204).end();
+  });
+
+  app.delete('/visits/:visitId', (req, res) => {
+    const user = currentUser(req);
+    run('DELETE FROM visits WHERE id = ? AND user_id = ?', String(req.params.visitId), user.id);
+    res.status(204).end();
+  });
 
   // ---- Sharing ----
 
@@ -386,6 +691,7 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
         user.id,
         invite.role!,
       );
+      addPassenger(invite.trip_id as string, user.name!, user.id);
       run('DELETE FROM invites WHERE id = ?', invite.id!);
       return invite.trip_id;
     });
@@ -418,7 +724,8 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
     const trip = get('SELECT id FROM trips WHERE join_code = ?', code);
     if (!trip) throw new HttpError(404, 'No trip uses this code. Check it with your friend.');
     // Codes travel through group chats, so they only grant read access.
-    run(`INSERT INTO members VALUES (?, ?, 'viewer') ON CONFLICT DO NOTHING`, trip.id!, user.id);
+    const added = run(`INSERT INTO members VALUES (?, ?, 'viewer') ON CONFLICT DO NOTHING`, trip.id!, user.id);
+    if (added.changes > 0) addPassenger(trip.id as string, user.name!, user.id);
     res.json({ tripId: trip.id });
   });
 
@@ -453,6 +760,8 @@ export function createApp(db: DatabaseSync, { attemptLimit = 30, trustProxy = 0 
       res.status(400).json({ error: error.issues[0]?.message ?? 'Invalid request' });
     } else if (error instanceof HttpError) {
       res.status(error.status).json({ error: error.message });
+    } else if (error?.type === 'entity.too.large') {
+      res.status(413).json({ error: 'The file is larger than 10 MB' });
     } else if (typeof error?.status === 'number' && error.status < 500) {
       res.status(error.status).json({ error: 'Invalid request' });
     } else {

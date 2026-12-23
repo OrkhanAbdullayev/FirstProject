@@ -52,15 +52,15 @@ function Screens() {
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: color.floor } }}>
       <Stack.Protected guard={user !== null}>
         <Stack.Screen name="index" />
-        <Stack.Screen name="account" />
+        <Stack.Screen name="profile" />
+        <Stack.Screen name="people" />
+        <Stack.Screen name="person" options={sheet} />
         <Stack.Screen name="join" options={sheet} />
         <Stack.Screen name="trip/new" options={sheet} />
         <Stack.Screen name="trip/[id]/index" />
         <Stack.Screen name="trip/[id]/people" />
         <Stack.Screen name="trip/[id]/edit" options={sheet} />
-        <Stack.Screen name="trip/[id]/ticket" options={sheet} />
-        <Stack.Screen name="trip/[id]/place" options={sheet} />
-        <Stack.Screen name="trip/[id]/expense" options={sheet} />
+        <Stack.Screen name="trip/[id]/item" options={sheet} />
       </Stack.Protected>
       <Stack.Protected guard={user === null}>
         <Stack.Screen name="sign-in" />

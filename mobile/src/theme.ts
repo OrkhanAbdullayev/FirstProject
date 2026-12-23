@@ -12,6 +12,8 @@ export const color = {
   plane: '#1D4ED8',
   train: '#0B7350',
   bus: '#C2410C',
+  ferry: '#0E6F86',
+  car: '#6B3FA0',
   danger: '#B4231A',
 };
 

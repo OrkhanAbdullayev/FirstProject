@@ -50,6 +50,15 @@ export function formatRange(start: string, end: string) {
   return `${a.day}–${tail}`;
 }
 
+/** Adds the colon while someone types a time: "0905" becomes "09:05". */
+export function typeTime(text: string) {
+  let digits = text.replace(/\D/g, '');
+  // No hour starts with 3 to 9, so "9" can only mean "09".
+  if (/^[3-9]/.test(digits)) digits = `0${digits}`;
+  digits = digits.slice(0, 4);
+  return digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits;
+}
+
 /** Accepts "9:05", "905" and "0905". Returns "HH:mm", or null if not a time. */
 export function parseTime(text: string) {
   const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim()) ?? /^(\d{1,2})(\d{2})$/.exec(text.trim());

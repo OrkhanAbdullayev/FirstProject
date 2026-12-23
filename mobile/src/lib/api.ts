@@ -31,20 +31,31 @@ export function setOnExpired(handler: () => void) {
   onExpired = handler;
 }
 
-export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: object): Promise<T> {
+export const fileRequest = (path: string) => ({
+  url: BASE + path,
+  headers: { Authorization: `Bearer ${token}` },
+});
+
+export async function api<T = void>(
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  /** An object is sent as JSON, bytes are sent as they are. */
+  body?: object | Uint8Array<ArrayBuffer>,
+): Promise<T> {
   if (!BASE) throw new ApiError(0, 'This build has no server address. Set EXPO_PUBLIC_API_URL and rebuild.');
   const sent = token;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
+  const isFile = body instanceof Uint8Array;
+  const timer = setTimeout(() => controller.abort(), isFile ? 90_000 : 15_000);
   try {
     const res = await fetch(BASE + path, {
       method,
       signal: controller.signal,
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': isFile ? 'application/octet-stream' : 'application/json',
         ...(sent && { Authorization: `Bearer ${sent}` }),
       },
-      body: body && JSON.stringify(body),
+      body: isFile ? body : body && JSON.stringify(body),
     });
     const text = await res.text();
     if (res.ok) return (text ? JSON.parse(text) : undefined) as T;

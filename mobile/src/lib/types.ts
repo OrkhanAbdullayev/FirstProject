@@ -1,7 +1,10 @@
 export type Role = 'owner' | 'editor' | 'viewer';
 export type ShareRole = Exclude<Role, 'owner'>;
-export type Mode = 'plane' | 'train' | 'bus';
-export type Category = 'transport' | 'stay' | 'food' | 'activities' | 'shopping' | 'other';
+export type Mode = 'plane' | 'train' | 'bus' | 'ferry' | 'car' | 'other';
+export type CarUse = 'rental' | 'taxi' | 'personal';
+export type RouteType = 'direct' | 'transit' | 'connecting';
+export type ActivityType = 'sight' | 'museum' | 'meal' | 'tour' | 'event' | 'nature' | 'nightlife' | 'other';
+export type Kind = 'transport' | 'stay' | 'activity' | 'expense';
 
 export interface User {
   id: string;
@@ -9,9 +12,27 @@ export interface User {
   email: string;
 }
 
+export interface Destination {
+  name: string;
+  /** Two-letter code, or null for a place typed by hand. */
+  country: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+export interface GeoResult {
+  name: string;
+  country: string;
+  lat: number | null;
+  lng: number | null;
+  /** Set for airports. */
+  code: string | null;
+  detail: string | null;
+}
+
 export interface TripInput {
   name: string;
-  destination: string;
+  destinations: Destination[];
   /** YYYY-MM-DD */
   startDate: string;
   endDate: string;
@@ -23,52 +44,96 @@ export interface TripInput {
 export interface TripSummary extends TripInput {
   id: string;
   role: Role;
-  memberCount: number;
+  passengerCount: number;
 }
 
 export interface MyInvite {
   id: string;
   role: ShareRole;
   tripName: string;
-  destination: string;
+  destinations: Destination[];
   startDate: string;
   endDate: string;
   invitedBy: string;
 }
 
-export interface TicketInput {
+export interface Home {
+  trips: TripSummary[];
+  invites: MyInvite[];
+  personRequests: { id: string; name: string }[];
+}
+
+export interface Extra {
+  label: string;
+  amount: number;
+}
+
+export interface Stop {
+  place: string;
+  arrives: string | null;
+  departs: string | null;
+  number: string;
+}
+
+/** What every item has. Dates are YYYY-MM-DD, times HH:mm, both local to the place. */
+export interface Common {
+  title: string;
+  date: string | null;
+  time: string | null;
+  endDate: string | null;
+  endTime: string | null;
+  address: string;
+  bookingRef: string;
+  notes: string;
+  price: number | null;
+  extras: Extra[];
+  /** Passenger ids. */
+  paidBy: string | null;
+  paidOn: string | null;
+  passengerIds: string[];
+  done: boolean;
+}
+
+export interface TransportFields {
   mode: Mode;
+  carUse: CarUse | null;
   origin: string;
   destination: string;
-  /** YYYY-MM-DDTHH:mm, the local time printed on the ticket. */
-  departsAt: string;
-  arrivesAt: string | null;
   carrier: string;
   number: string;
   seat: string;
-  bookingRef: string;
-  notes: string;
+  route: RouteType;
+  stops: Stop[];
 }
-export type Ticket = TicketInput & { id: string };
 
-export interface PlaceInput {
+export type ItemInput = Common &
+  (
+    | ({ kind: 'transport' } & TransportFields)
+    | { kind: 'stay'; room: string }
+    | { kind: 'activity'; type: ActivityType }
+    | { kind: 'expense'; category: 'shopping' | 'other' }
+  );
+
+export interface TicketFile {
+  id: string;
   name: string;
-  address: string;
-  notes: string;
-  day: string | null;
-  time: string | null;
-  visited: boolean;
+  type: string;
+  size: number;
 }
-export type Place = PlaceInput & { id: string };
 
-export interface ExpenseInput {
-  title: string;
-  amount: number;
-  category: Category;
-  date: string;
-  paidBy: string | null;
+/** Transport, a stay, an activity or another expense: one record for the whole app. */
+export type Item = ItemInput & { id: string; files: TicketFile[] };
+export type Transport = Extract<Item, { kind: 'transport' }>;
+export type Stay = Extract<Item, { kind: 'stay' }>;
+export type Activity = Extract<Item, { kind: 'activity' }>;
+
+export interface Passenger {
+  id: string;
+  name: string;
+  userId: string | null;
+  /** Set when the passenger comes from the signed-in person's own profile. */
+  personId: string | null;
 }
-export type Expense = ExpenseInput & { id: string; paidByName: string | null };
 
 export interface Trip extends TripInput {
   id: string;
@@ -76,7 +141,34 @@ export interface Trip extends TripInput {
   joinCode: string | null;
   members: { id: string; name: string; role: Role }[];
   invites: { id: string; email: string; role: ShareRole }[];
-  tickets: Ticket[];
-  places: Place[];
-  expenses: Expense[];
+  passengers: Passenger[];
+  items: Item[];
+}
+
+export interface PersonInput {
+  name: string;
+  phone: string;
+  email: string;
+  birthDate: string | null;
+  nationality: string;
+  passportNumber: string;
+  passportExpiry: string | null;
+  frequentFlyer: string;
+  notes: string;
+}
+export type Person = PersonInput & { id: string; userId: string | null };
+
+export interface People {
+  me: Person;
+  people: Person[];
+  sentRequests: { id: string; email: string }[];
+  sharedWith: { id: string; name: string }[];
+}
+
+export interface Visit {
+  id: string;
+  name: string;
+  country: string;
+  lat: number | null;
+  lng: number | null;
 }
