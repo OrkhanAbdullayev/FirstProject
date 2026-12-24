@@ -1,4 +1,4 @@
-export type Role = 'owner' | 'editor' | 'viewer';
+export type Role = 'owner' | 'editor' | 'contributor' | 'viewer';
 export type ShareRole = Exclude<Role, 'owner'>;
 export type Mode = 'plane' | 'train' | 'bus' | 'ferry' | 'car' | 'other';
 export type CarUse = 'rental' | 'taxi' | 'personal';
@@ -37,14 +37,24 @@ export interface TripInput {
   startDate: string;
   endDate: string;
   currency: string;
-  /** In the currency's smallest unit, like every amount in the app. */
+  /** For one person, in the currency's smallest unit like every amount in the app. */
   budget: number | null;
+}
+
+/** Enough to draw someone's avatar. */
+export interface Face {
+  id: string;
+  name: string;
+  /** Id of their photo. */
+  avatar: string | null;
 }
 
 export interface TripSummary extends TripInput {
   id: string;
   role: Role;
-  passengerCount: number;
+  /** Taken off the person's own list. The others still see the trip. */
+  hidden: boolean;
+  passengers: Face[];
 }
 
 export interface MyInvite {
@@ -85,12 +95,18 @@ export interface Common {
   address: string;
   bookingRef: string;
   notes: string;
+  /** A map or web page, or empty. */
+  link: string;
   price: number | null;
   extras: Extra[];
   /** Passenger ids. */
   paidBy: string | null;
+  /** Everyone paid their own part. */
+  paidEach: boolean;
   paidOn: string | null;
   passengerIds: string[];
+  /** Amount per passenger, or null when split equally. */
+  shares: Record<string, number> | null;
   done: boolean;
 }
 
@@ -122,14 +138,19 @@ export interface TicketFile {
 }
 
 /** Transport, a stay, an activity or another expense: one record for the whole app. */
-export type Item = ItemInput & { id: string; files: TicketFile[] };
+export type Item = ItemInput & {
+  id: string;
+  /** Added by the signed-in person. */
+  mine: boolean;
+  files: TicketFile[];
+};
 export type Transport = Extract<Item, { kind: 'transport' }>;
 export type Stay = Extract<Item, { kind: 'stay' }>;
 export type Activity = Extract<Item, { kind: 'activity' }>;
 
-export interface Passenger {
-  id: string;
-  name: string;
+export interface Passenger extends Face {
+  /** Their own budget, when it differs from the trip's. */
+  budget: number | null;
   userId: string | null;
   /** Set when the passenger comes from the signed-in person's own profile. */
   personId: string | null;
@@ -140,7 +161,8 @@ export interface Trip extends TripInput {
   role: Role;
   joinCode: string | null;
   members: { id: string; name: string; role: Role }[];
-  invites: { id: string; email: string; role: ShareRole }[];
+  /** `email` is null for a passenger who was invited by name. */
+  invites: { id: string; email: string | null; passengerId: string | null; role: ShareRole }[];
   passengers: Passenger[];
   items: Item[];
 }
@@ -156,11 +178,13 @@ export interface PersonInput {
   frequentFlyer: string;
   notes: string;
 }
-export type Person = PersonInput & { id: string; userId: string | null };
+export type Person = PersonInput & Face & { userId: string | null };
 
 export interface People {
   me: Person;
   people: Person[];
+  /** People who let the signed-in person into a trip. `id` is their user id. */
+  fellows: Face[];
   sentRequests: { id: string; email: string }[];
   sharedWith: { id: string; name: string }[];
 }
@@ -172,3 +196,6 @@ export interface Visit {
   lat: number | null;
   lng: number | null;
 }
+
+/** A trip in the history of expenses. */
+export type ExpenseTrip = Pick<Trip, 'id' | 'name' | 'currency' | 'passengers' | 'items'>;

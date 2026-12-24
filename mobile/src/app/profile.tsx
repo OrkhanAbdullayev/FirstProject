@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Avatar } from '@/components/Avatar';
 import { GeoSearch } from '@/components/Search';
 import { BackButton, Button, ErrorNote, Field, IconButton, LinkRow, SignHeader, Type } from '@/components/ui';
 import { WorldMap } from '@/components/WorldMap';
@@ -9,18 +10,28 @@ import { api, messageOf } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
 import { daysBetween, today } from '@/lib/dates';
 import { countryName, flag, placesVisited } from '@/lib/geo';
-import { useAction, useTrips, useVisits } from '@/lib/queries';
+import { useAction, usePeople, useTrips, useVisits } from '@/lib/queries';
 import { useSession } from '@/lib/session';
 import { color } from '@/theme';
 
 export default function Profile() {
   const { user, signOut } = useSession();
+  const { data: people } = usePeople();
   const { bottom } = useSafeAreaInsets();
   return (
     <View style={styles.screen}>
       <SignHeader left={<BackButton />}>
-        <Type as="title">{user?.name}</Type>
-        <Type>{user?.email}</Type>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Change your photo and details"
+          onPress={() => router.push({ pathname: '/person', params: { id: 'me' } })}
+          style={styles.me}>
+          <Avatar person={people?.me ?? { name: user?.name ?? '', avatar: null }} size={60} />
+          <View style={styles.flex}>
+            <Type as="title">{user?.name}</Type>
+            <Type>{user?.email}</Type>
+          </View>
+        </Pressable>
       </SignHeader>
       <ScrollView
         automaticallyAdjustKeyboardInsets
@@ -30,7 +41,7 @@ export default function Profile() {
         <LinkRow
           icon="card-account-details-outline"
           label="My travel details"
-          hint="Phone, passport and what bookings ask for"
+          hint="Photo, phone, passport and what bookings ask for"
           onPress={() => router.push({ pathname: '/person', params: { id: 'me' } })}
         />
         <LinkRow
@@ -39,6 +50,7 @@ export default function Profile() {
           hint="People you travel with"
           onPress={() => router.push('/people')}
         />
+        <LinkRow icon="history" label="Expense history" hint="All trips, by trip or by passenger" onPress={() => router.push('/expenses')} />
         <Button label="Sign out" icon="logout" onPress={() => void signOut()} />
         <DeleteAccount />
       </ScrollView>
@@ -172,6 +184,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   screen: { flex: 1, backgroundColor: color.floor },
   content: { padding: 16, gap: 12, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  me: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   panel: { padding: 16, gap: 14, borderRadius: 10, backgroundColor: color.ink },
   stats: { flexDirection: 'row', justifyContent: 'space-between' },
   stat: { alignItems: 'center', minWidth: 64 },

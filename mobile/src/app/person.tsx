@@ -1,12 +1,14 @@
 import { useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { Avatar } from '@/components/Avatar';
 import { DateField } from '@/components/DateField';
 import { CountryField } from '@/components/Search';
-import { Button, ErrorNote, Field, FormScreen, goBack, Pending, Type } from '@/components/ui';
-import { api } from '@/lib/api';
+import { Button, ErrorNote, Field, FormScreen, goBack, IconButton, Pending, Type } from '@/components/ui';
+import { api, messageOf } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
 import { formatDate, today } from '@/lib/dates';
+import { pickAvatar, uploadAvatar } from '@/lib/files';
 import { countryName } from '@/lib/geo';
 import { useAction, usePeople } from '@/lib/queries';
 import { useSession } from '@/lib/session';
@@ -46,25 +48,53 @@ export default function PersonScreen() {
 function Form({ person, isMe = false, tripId }: { person?: Person; isMe?: boolean; tripId?: string }) {
   const { user, rename } = useSession();
   const [draft, setDraft] = useState<PersonInput>(person ?? BLANK);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [noPhoto, setNoPhoto] = useState(false);
   const set = (patch: Partial<PersonInput>) => setDraft((d) => ({ ...d, ...patch }));
+  // Remembered when the photo fails to upload, so that trying again does not add a second person.
+  const saved = useRef(person?.id);
   const save = useAction(async () => {
     if (isMe) {
       await api('PUT', '/me', draft);
       if (user && draft.name.trim() !== user.name) await rename(draft.name.trim());
-    } else if (person) {
-      await api('PUT', `/people/${person.id}`, draft);
+    } else if (saved.current) {
+      await api('PUT', `/people/${saved.current}`, draft);
     } else {
       const { id } = await api<{ id: string }>('POST', '/people', draft);
+      saved.current = id;
       if (tripId) await api('POST', `/trips/${tripId}/passengers`, { personId: id });
     }
+    if (photo) await uploadAvatar(saved.current!, photo);
+    else if (noPhoto) await api('DELETE', `/people/${saved.current}/avatar`);
   });
 
   return (
-    <FormScreen title={isMe ? 'My travel details' : person ? 'Passenger' : 'New passenger'}>
+    <FormScreen
+      title={isMe ? 'My travel details' : person ? 'Passenger' : 'New passenger'}
+      footer={
+        <>
+          <ErrorNote message={save.error} />
+          <Button
+            label="Save"
+            busy={save.busy}
+            onPress={async () => {
+              if (await save.run()) goBack();
+            }}
+          />
+        </>
+      }>
       {!isMe && !person && (
         <Type tint={color.muted}>Only the name is needed. The rest is there when a booking asks for it, and only you can see it.</Type>
       )}
-      <Field label="Name, as in the passport" value={draft.name} onChangeText={(name) => set({ name })} autoComplete="off" maxLength={60} />
+      <PhotoField
+        person={{ name: draft.name, avatar: noPhoto ? null : (person?.avatar ?? null) }}
+        uri={photo}
+        onChange={(uri) => {
+          setPhoto(uri);
+          setNoPhoto(uri === null);
+        }}
+      />
+      <Field required label="Name, as in the passport" value={draft.name} onChangeText={(name) => set({ name })} autoComplete="off" maxLength={60} />
       <Field label="Phone" value={draft.phone} onChangeText={(phone) => set({ phone })} keyboardType="phone-pad" maxLength={40} />
       <Field
         label="Email"
@@ -101,16 +131,42 @@ function Form({ person, isMe = false, tripId }: { person?: Person; isMe?: boolea
         multiline
         maxLength={1000}
       />
-      <ErrorNote message={save.error} />
-      <Button
-        label="Save"
-        busy={save.busy}
-        onPress={async () => {
-          if (await save.run()) goBack();
-        }}
-      />
       {person && !isMe && <Remove person={person} />}
     </FormScreen>
+  );
+}
+
+function PhotoField({
+  person,
+  uri,
+  onChange,
+}: {
+  person: { name: string; avatar: string | null };
+  uri: string | null;
+  onChange: (uri: string | null) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const has = uri !== null || person.avatar !== null;
+  async function pick() {
+    setError(null);
+    try {
+      const chosen = await pickAvatar();
+      if (chosen) onChange(chosen);
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  }
+  return (
+    <>
+      <View style={styles.photo}>
+        <Avatar person={person} uri={uri} size={76} />
+        <View style={styles.photoButtons}>
+          <Button label={has ? 'Change photo' : 'Add photo'} icon="camera-outline" kind="plain" onPress={() => void pick()} />
+          {has && <IconButton name="delete-outline" label="Remove photo" onPress={() => onChange(null)} />}
+        </View>
+      </View>
+      <ErrorNote message={error} />
+    </>
   );
 }
 
@@ -170,5 +226,7 @@ function Remove({ person }: { person: Person }) {
 }
 
 const styles = StyleSheet.create({
+  photo: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  photoButtons: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   card: { gap: 14, padding: 16, borderRadius: 8, backgroundColor: color.card },
 });

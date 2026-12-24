@@ -1,12 +1,13 @@
 import { Pressable, StyleSheet, View } from 'react-native';
-import { Button, Empty, Icon, Type } from '@/components/ui';
+import { Empty, Icon, Type } from '@/components/ui';
 import { formatDate } from '@/lib/dates';
-import type { Transport } from '@/lib/types';
+import { canAdd, canChange } from '@/lib/plan';
+import type { Transport, Trip } from '@/lib/types';
 import { color } from '@/theme';
 import { CAR_USES, MODES, ROUTES } from './labels';
-import { addItem, ItemFacts, openItem, whoTakesPart, type RowProps, type TabProps } from './shared';
+import { ItemFacts, openItem, type TabProps } from './shared';
 
-export function TransportTab({ trip, canEdit }: TabProps) {
+export function TransportTab({ trip }: TabProps) {
   const items = trip.items.filter((i) => i.kind === 'transport');
   return (
     <>
@@ -14,20 +15,19 @@ export function TransportTab({ trip, canEdit }: TabProps) {
         <Empty
           icon="train-car"
           title="No transport yet"
-          hint={canEdit ? 'Add a plane, train, bus, ferry or car. It shows up in the plan and the expenses too.' : 'Transport for this trip will show here.'}
+          hint={canAdd(trip) ? 'Add a plane, train, bus, ferry or car. It shows up in the plan and the expenses too.' : 'Transport for this trip will show here.'}
         />
       )}
-      {canEdit && <Button label="Add transport" icon="plus" onPress={() => addItem(trip, 'transport')} />}
       {items.map((item) => (
-        <Card key={item.id} item={item} trip={trip} canEdit={canEdit} />
+        <Card key={item.id} item={item} trip={trip} />
       ))}
     </>
   );
 }
 
-function Card({ item, trip, canEdit }: RowProps & { item: Transport }) {
+function Card({ item, trip }: { trip: Trip; item: Transport }) {
+  const canEdit = canChange(trip, item);
   const mode = MODES[item.mode];
-  const who = whoTakesPart(trip, item);
   const details = [
     ['Number', item.number],
     ['Seat', item.seat],
@@ -102,12 +102,6 @@ function Card({ item, trip, canEdit }: RowProps & { item: Transport }) {
             ))}
           </View>
         )}
-        <View style={styles.people}>
-          <Icon name="account" size={18} tint={color.muted} />
-          <Type as="small" tint={color.muted} style={styles.flex}>
-            {who ?? 'Everyone'}
-          </Type>
-        </View>
         <ItemFacts trip={trip} item={item} />
         {item.notes !== '' && <Type tint={color.muted}>{item.notes}</Type>}
       </View>
@@ -146,5 +140,4 @@ const styles = StyleSheet.create({
   notch: { position: 'absolute', width: 18, height: 18, borderRadius: 9, backgroundColor: color.floor },
   stub: { padding: 16, paddingTop: 8, gap: 10 },
   details: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 28, rowGap: 10 },
-  people: { flexDirection: 'row', alignItems: 'center', gap: 6 },
 });

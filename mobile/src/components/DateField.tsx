@@ -12,6 +12,7 @@ export function DateField({
   openAt,
   optional = false,
   years = false,
+  required = false,
 }: {
   label: string;
   value: string | null;
@@ -21,6 +22,7 @@ export function DateField({
   optional?: boolean;
   /** Adds buttons to move by a year, for birthdays and passports. */
   years?: boolean;
+  required?: boolean;
 }) {
   const [month, setMonth] = useState<{ year: number; month: number } | null>(null);
   const close = () => setMonth(null);
@@ -41,6 +43,7 @@ export function DateField({
         label={label}
         value={value && formatDate(value)}
         placeholder="Choose a day"
+        required={required}
         icon="calendar-blank"
         onPress={() => setMonth(parts(value ?? openAt ?? today()))}
       />

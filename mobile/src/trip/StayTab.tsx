@@ -1,11 +1,13 @@
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
-import { Button, Empty, Icon, IconButton, Type } from '@/components/ui';
+import { Avatar } from '@/components/Avatar';
+import { Empty, IconButton, Type } from '@/components/ui';
 import { daysBetween, formatDate } from '@/lib/dates';
-import type { Stay } from '@/lib/types';
+import { canAdd, canChange } from '@/lib/plan';
+import type { Stay, Trip } from '@/lib/types';
 import { color } from '@/theme';
-import { addItem, ItemFacts, mapLink, openItem, type RowProps, type TabProps } from './shared';
+import { ItemFacts, mapLink, openItem, peopleOf, type TabProps } from './shared';
 
-export function StayTab({ trip, canEdit }: TabProps) {
+export function StayTab({ trip }: TabProps) {
   const stays = trip.items.filter((i) => i.kind === 'stay');
   return (
     <>
@@ -13,20 +15,19 @@ export function StayTab({ trip, canEdit }: TabProps) {
         <Empty
           icon="bed"
           title="No places to stay yet"
-          hint={canEdit ? 'Add a hotel or apartment and choose who sleeps there.' : 'Hotels for this trip will show here.'}
+          hint={canAdd(trip) ? 'Add a hotel or apartment and choose who sleeps there.' : 'Hotels for this trip will show here.'}
         />
       )}
-      {canEdit && <Button label="Add stay" icon="plus" onPress={() => addItem(trip, 'stay')} />}
       {stays.map((stay) => (
-        <Card key={stay.id} stay={stay} trip={trip} canEdit={canEdit} />
+        <Card key={stay.id} stay={stay} trip={trip} />
       ))}
     </>
   );
 }
 
-function Card({ stay, trip, canEdit }: RowProps & { stay: Stay }) {
+function Card({ stay, trip }: { trip: Trip; stay: Stay }) {
+  const canEdit = canChange(trip, stay);
   const nights = stay.date && stay.endDate ? daysBetween(stay.date, stay.endDate) : 0;
-  const guests = trip.passengers.filter((p) => stay.passengerIds.length === 0 || stay.passengerIds.includes(p.id));
   return (
     <Pressable
       accessibilityRole={canEdit ? 'button' : undefined}
@@ -53,9 +54,9 @@ function Card({ stay, trip, canEdit }: RowProps & { stay: Stay }) {
         )}
       </View>
       <View style={styles.guests}>
-        {guests.map((guest) => (
+        {peopleOf(trip, stay).map((guest) => (
           <View key={guest.id} style={styles.guest}>
-            <Icon name="account" size={16} />
+            <Avatar person={guest} size={24} />
             <Type as="small">{guest.name}</Type>
           </View>
         ))}
@@ -91,9 +92,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
+    paddingRight: 10,
+    borderRadius: 12,
     backgroundColor: color.floor,
   },
 });

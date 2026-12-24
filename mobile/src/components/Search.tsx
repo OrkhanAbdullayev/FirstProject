@@ -230,17 +230,19 @@ export function PlaceField({
   label,
   value,
   airports,
+  required = false,
   onChange,
 }: {
   label: string;
   value: string;
   airports: boolean;
+  required?: boolean;
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <PickField label={label} icon="magnify" value={value || null} placeholder="Search" onPress={() => setOpen(true)} />
+      <PickField label={label} icon="magnify" value={value || null} placeholder="Search" required={required} onPress={() => setOpen(true)} />
       {open && (
         <GeoSearch
           title={label}

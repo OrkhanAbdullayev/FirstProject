@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Avatar } from '@/components/Avatar';
 import { BackButton, Button, ErrorNote, Field, IconButton, LinkRow, Pending, SignHeader, Type } from '@/components/ui';
 import { api } from '@/lib/api';
 import { confirm } from '@/lib/confirm';
@@ -40,12 +41,28 @@ export default function PeopleScreen() {
             {data.people.map((person) => (
               <LinkRow
                 key={person.id}
-                icon={person.userId ? 'account-check' : 'account'}
+                person={person}
                 label={person.name}
                 hint={person.userId ? 'Uses Tripboard' : 'Filled in by you'}
                 onPress={() => router.push({ pathname: '/person', params: { id: person.id } })}
               />
             ))}
+            {data.fellows.length > 0 && (
+              <View style={styles.card}>
+                <Type as="heading">Invited you to their trips</Type>
+                {data.fellows.map((fellow) => (
+                  <View key={fellow.id} style={styles.row}>
+                    <Avatar person={fellow} size={38} />
+                    <Type as="strong" style={styles.flex}>
+                      {fellow.name}
+                    </Type>
+                  </View>
+                ))}
+                <Type as="small" tint={color.muted}>
+                  You can add them to your trips. To see their travel details, send them a request below.
+                </Type>
+              </View>
+            )}
             <Button label="Fill in a passenger" icon="account-plus" onPress={() => router.push('/person')} />
 
             <View style={styles.card}>

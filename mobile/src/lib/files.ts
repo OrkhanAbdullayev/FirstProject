@@ -1,5 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { Platform } from 'react-native';
 import { api, ApiError, fileRequest } from './api';
@@ -36,6 +37,23 @@ export async function pickDocuments(): Promise<LocalFile[]> {
   const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'image/*'], multiple: true });
   return (result.assets ?? []).map(({ uri, name }) => ({ uri, name }));
 }
+
+/** Lets someone choose a photo of a person and makes it small. */
+export async function pickAvatar(): Promise<string | null> {
+  const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1] });
+  const photo = result.assets?.[0];
+  if (!photo) return null;
+  const context = ImageManipulator.manipulate(photo.uri);
+  // Not every phone offers the square crop, so cut the middle out here too.
+  const side = Math.min(photo.width, photo.height);
+  context.crop({ originX: (photo.width - side) / 2, originY: (photo.height - side) / 2, width: side, height: side });
+  context.resize({ width: 320, height: 320 });
+  const image = await context.renderAsync();
+  return (await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 })).uri;
+}
+
+export const uploadAvatar = async (personId: string, uri: string) =>
+  api('PUT', `/people/${personId}/avatar`, await read({ uri, name: 'Photo' }));
 
 async function read({ uri, name }: LocalFile): Promise<Uint8Array<ArrayBuffer>> {
   const bytes =
@@ -88,6 +106,15 @@ export async function openFile(tripId: string, file: TicketFile) {
     throw new Error('This file is not saved on your phone yet. Open it once while connected.');
   }
   await File.preview(localCopy(file), { title: file.name, mimeType: file.type });
+}
+
+/** Removes the saved tickets of a trip that someone is no longer on. */
+export function forgetFiles(files: TicketFile[]) {
+  if (Platform.OS === 'web') return;
+  for (const file of files) {
+    const copy = localCopy(file);
+    if (copy.exists) copy.delete();
+  }
 }
 
 /** Removes every saved ticket, when someone signs out. */

@@ -1,22 +1,65 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, messageOf } from './api';
-import type { GeoResult, Home, People, Trip, Visit } from './types';
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { api, ApiError, messageOf } from './api';
+import { forgetFiles } from './files';
+import { updateWidget } from './widget';
+import type { ExpenseTrip, GeoResult, Home, People, Trip, Visit } from './types';
 
 // While a screen is open it checks for friends' changes this often.
 const POLL_MS = 15_000;
 
-export const useTrips = () =>
-  useQuery({
+/** Removes the copy of a trip that the person may no longer see. */
+function forgetTrip(client: QueryClient, id: string) {
+  const trip = client.getQueryData<Trip>(['trip', id]);
+  if (trip) forgetFiles(trip.items.flatMap((item) => item.files));
+  client.removeQueries({ queryKey: ['trip', id], type: 'inactive' });
+}
+
+export function useTrips() {
+  const client = useQueryClient();
+  return useQuery({
     queryKey: ['trips'],
-    queryFn: () => api<Home>('GET', '/trips'),
+    queryFn: async () => {
+      const home = await api<Home>('GET', '/trips');
+      const allowed = new Set(home.trips.map((t) => t.id));
+      for (const { queryKey } of client.getQueryCache().findAll({ queryKey: ['trip'], type: 'inactive' })) {
+        const id = queryKey[1] as string;
+        if (!allowed.has(id)) forgetTrip(client, id);
+      }
+      try {
+        updateWidget(home.trips);
+      } catch {
+        // The widget is an extra. The list of trips has to work without it.
+      }
+      return home;
+    },
     refetchInterval: POLL_MS,
   });
+}
 
-export const useTrip = (id: string) =>
-  useQuery({
+export function useTrip(id: string) {
+  const client = useQueryClient();
+  return useQuery({
     queryKey: ['trip', id],
-    queryFn: () => api<Trip>('GET', `/trips/${id}`),
+    queryFn: async () => {
+      try {
+        return await api<Trip>('GET', `/trips/${id}`);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          const trip = client.getQueryData<Trip>(['trip', id]);
+          if (trip) forgetFiles(trip.items.flatMap((item) => item.files));
+        }
+        throw error;
+      }
+    },
     refetchInterval: POLL_MS,
+  });
+}
+
+/** Costs of every trip together. */
+export const useExpenses = () =>
+  useQuery({
+    queryKey: ['expenses'],
+    queryFn: async () => (await api<{ trips: ExpenseTrip[] }>('GET', '/expenses')).trips,
   });
 
 /** The signed-in person's own details and the passengers in their profile. */

@@ -27,6 +27,8 @@ export const deleteAccount = z.object({ password: z.string('Password is required
 const country = z.string().regex(/^[A-Z]{2}$/, 'Choose a place from the list');
 const coordinate = z.number().min(-180).max(180).nullable().default(null);
 
+const budget = z.int().positive('Budget must be more than zero').nullable().default(null);
+
 export const trip = z
   .object({
     name: text('Trip name', 80),
@@ -37,7 +39,8 @@ export const trip = z
     startDate: date,
     endDate: date,
     currency: z.string().regex(/^[A-Z]{3}$/, 'Choose a currency'),
-    budget: z.int().positive('Budget must be more than zero').nullable().default(null),
+    /** For one person. */
+    budget,
   })
   .refine((t) => t.endDate >= t.startDate, 'The trip cannot end before it starts')
   .refine(
@@ -45,7 +48,10 @@ export const trip = z
     'A trip can be at most one year long',
   );
 /** People from the creator's profile who come along. */
-export const newTripPeople = z.object({ personIds: z.array(z.string()).max(50).default([]) });
+export const newTripPeople = z.object({
+  personIds: z.array(z.string()).max(50).default([]),
+  userIds: z.array(z.string()).max(50).default([]),
+});
 
 const amount = z.int().min(0, 'An amount cannot be negative').max(1e13, 'The amount is too large');
 const common = {
@@ -57,12 +63,19 @@ const common = {
   address: optionalText(200),
   bookingRef: optionalText(40),
   notes: optionalText(1000),
+  link: z
+    .union([z.literal(''), z.url({ protocol: /^https?$/, error: 'Enter a link that starts with https://' }).max(2000)])
+    .default(''),
   price: amount.nullable().default(null),
   /** Costs on top of the price, such as luggage or a seat. */
   extras: z.array(z.object({ label: text('Name of the extra cost', 60), amount })).max(20).default([]),
   paidBy: z.string().nullable().default(null),
+  /** Everyone paid their own part, so nobody owes anything. */
+  paidEach: z.boolean().default(false),
   paidOn: date.nullable().default(null),
   passengerIds: z.array(z.string()).max(50).default([]),
+  /** Amount per passenger id, or null to split equally. */
+  shares: z.record(z.string(), amount).nullable().default(null),
   done: z.boolean().default(false),
 };
 
@@ -108,6 +121,14 @@ export const item = z
       fail(i.kind === 'stay' ? 'Enter the name of the hotel or place' : 'Enter a name');
     }
     if (i.kind === 'stay' && i.date && i.endDate && i.endDate < i.date) fail('Check-out cannot be before check-in');
+    if (i.shares) {
+      const total = (i.price ?? 0) + i.extras.reduce((sum, extra) => sum + extra.amount, 0);
+      const ids = Object.keys(i.shares);
+      const complete = ids.length === new Set(i.passengerIds).size && i.passengerIds.every((id) => ids.includes(id));
+      if (!complete || Object.values(i.shares).reduce((sum, share) => sum + share, 0) !== total) {
+        fail('The parts have to add up to the total cost');
+      }
+    }
     if (i.kind === 'expense' && !i.price) fail('Amount must be more than zero');
   });
 export const done = z.object({ done: z.boolean() });
@@ -128,12 +149,15 @@ export const person = z.object({
   notes: optionalText(1000),
 });
 export const personRequest = z.object({ email });
-export const passenger = z.object({ personId: z.string() });
+export const passenger = z.union([z.object({ personId: z.string() }), z.object({ userId: z.string() })]);
+export const passengerBudget = z.object({ budget });
+export const hidden = z.object({ hidden: z.boolean() });
 export const visit = z.object({ name: text('City', 80), country, lat: coordinate, lng: coordinate });
 
-const role = z.enum(['editor', 'viewer']);
-export const invite = z.object({ email, role });
-export const memberRole = z.object({ role });
+const role = z.enum(['editor', 'contributor', 'viewer']);
+export const invite = z.object({ email, role, passengerId: z.string().nullable().default(null) });
+/** Null takes the access away. */
+export const access = z.object({ role: role.nullable() });
 export const join = z.object({
   code: z.string().transform((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, '')),
 });

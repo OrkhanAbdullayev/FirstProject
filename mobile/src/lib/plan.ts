@@ -1,5 +1,5 @@
 import { addDays, daysBetween } from './dates.ts';
-import type { Activity, Item, ItemInput, Stay, Transport, Trip } from './types.ts';
+import type { Activity, Item, ItemInput, Mode, Passenger, Stay, Transport, Trip, TripSummary } from './types.ts';
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -77,27 +77,74 @@ const staysOn = (items: Item[], date: string) =>
 export const withoutDay = (items: Item[]) =>
   items.filter((i): i is Transport | Stay | Activity => i.kind !== 'expense' && !i.date);
 
+export interface DayRoute {
+  from: string;
+  to: string;
+  url: string;
+}
+
+const TERMINAL: Partial<Record<Mode, string>> = { train: 'train station', bus: 'bus station', ferry: 'ferry terminal' };
+
+/** Where a journey starts or ends, in words Google Maps finds. */
+function terminal(place: string, mode: Mode) {
+  const code = /\(([A-Z]{3})\)$/.exec(place)?.[1];
+  if (code) return { name: `${place} airport`, query: `${code} airport` };
+  const kind = mode === 'plane' ? 'airport' : TERMINAL[mode];
+  const query = kind ? `${place} ${kind}` : place;
+  return { name: query, query };
+}
+
 /**
- * A Google Maps link through the day's activities in order, starting and
- * ending where people sleep. Null when there is nothing to connect.
+ * Google Maps links for getting around on a day: from the hotel through the
+ * activities and back, but also just from the airport to the hotel or from the
+ * hotel to the station. A flight, train, bus or ferry in between starts a new
+ * route, because that part is not driven or walked.
  */
-export function mapsRoute(trip: Pick<Trip, 'items' | 'destinations'>, day: PlanDay): string | null {
+export function dayRoutes(trip: Pick<Trip, 'items' | 'destinations'>, day: PlanDay): DayRoute[] {
   const city = trip.destinations.length === 1 ? trip.destinations[0]!.name : '';
-  const query = (item: Item) => [item.title, item.address || city].filter(Boolean).join(', ');
+  const place = (item: Item) => ({ name: item.title, query: [item.title, item.address || city].filter(Boolean).join(', ') });
   const morning = staysOn(trip.items, addDays(day.date, -1))[0];
-  const activities = day.stops.flatMap((s) => (s.kind === 'activity' ? [query(s.item)] : []));
-  if (activities.length === 0) return null;
-  const points = [...(morning ? [query(morning)] : []), ...activities, ...(day.nights[0] ? [query(day.nights[0])] : [])];
-  const path = points.filter((p, i) => p !== points[i - 1]);
-  if (path.length < 2) return null;
-  // Google Maps accepts at most nine places between the ends.
-  const between = path.slice(1, -1).slice(0, 9);
-  const params = [
-    ['origin', path[0]!],
-    ['destination', path.at(-1)!],
-    ...(between.length ? [['waypoints', between.join('|')]] : []),
-  ];
-  return `https://www.google.com/maps/dir/?api=1&${params.map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join('&')}`;
+  const routes = [morning ? [place(morning)] : []];
+  const visit = (point: { name: string; query: string }) => {
+    const route = routes.at(-1)!;
+    if (route.at(-1)?.query !== point.query) route.push(point);
+  };
+  for (const stop of day.stops) {
+    if (stop.kind === 'departure' || stop.kind === 'arrival') {
+      const { origin, destination, mode, endDate, date } = stop.item;
+      if (!origin || !destination) continue;
+      if (stop.kind === 'departure') visit(terminal(origin, mode));
+      if (stop.kind === 'arrival' || !endDate || endDate === date) {
+        if (mode !== 'car') routes.push([]);
+        visit(terminal(destination, mode));
+      } else {
+        routes.push([]);
+      }
+    } else {
+      visit(place(stop.item));
+    }
+  }
+  const last = day.stops.at(-1);
+  const leaves = last?.kind === 'departure' && last.item.endDate !== null && last.item.endDate !== last.item.date;
+  if (day.nights[0] && !leaves) visit(place(day.nights[0]));
+
+  return routes
+    .filter((route) => route.length > 1)
+    .map((route) => {
+      const [from, to] = [route[0]!, route.at(-1)!];
+      // Google Maps accepts at most nine places between the ends.
+      const between = route.slice(1, -1).slice(0, 9);
+      const params = [
+        ['origin', from.query],
+        ['destination', to.query],
+        ...(between.length ? [['waypoints', between.map((p) => p.query).join('|')]] : []),
+      ];
+      return {
+        from: from.name,
+        to: to.name,
+        url: `https://www.google.com/maps/dir/?api=1&${params.map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join('&')}`,
+      };
+    });
 }
 
 const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
@@ -162,40 +209,97 @@ export function arrange(trip: Pick<Trip, 'startDate' | 'endDate' | 'items'>, now
   return { placed, left: waiting.length - placed.length };
 }
 
-export interface PassengerStats {
-  id: string;
-  name: string;
-  /** What they paid, and their part of what they took part in. */
+/** What an item costs each passenger. Nobody chosen means everybody. */
+export function partsOf(item: Pick<Item, 'price' | 'extras' | 'passengerIds' | 'shares'>, passengers: { id: string }[]) {
+  if (item.shares) return new Map(Object.entries(item.shares));
+  const ids = item.passengerIds.length > 0 ? item.passengerIds : passengers.map((p) => p.id);
+  const cost = costOf(item);
+  // Whole units only: the first people carry the remainder.
+  return new Map(ids.map((id, i) => [id, Math.floor(cost / ids.length) + (i < cost % ids.length ? 1 : 0)]));
+}
+
+export interface PassengerStats extends Passenger {
   paid: number;
-  share: number;
+  /** Their part of what they took part in. */
+  spent: number;
+  limit: number | null;
   journeys: number;
 }
 
 export function summarize(trip: Pick<Trip, 'items' | 'passengers' | 'budget'>) {
   const categories = new Map<Category, number>();
-  const people = new Map<string, PassengerStats>(
-    trip.passengers.map(({ id, name }) => [id, { id, name, paid: 0, share: 0, journeys: 0 }]),
+  const people = new Map<string, PassengerStats & { balance: number }>(
+    trip.passengers.map((p) => [p.id, { ...p, paid: 0, spent: 0, balance: 0, limit: p.budget ?? trip.budget, journeys: 0 }]),
   );
   let total = 0;
   for (const item of trip.items) {
-    // Nobody chosen means everybody.
-    const ids = item.passengerIds.length > 0 ? item.passengerIds : trip.passengers.map((p) => p.id);
-    if (item.kind === 'transport') for (const id of ids) people.get(id)!.journeys++;
+    const parts = partsOf(item, trip.passengers);
+    if (item.kind === 'transport') for (const id of parts.keys()) people.get(id)!.journeys++;
     const cost = costOf(item);
     if (cost === 0) continue;
     total += cost;
     const category = categoryOf(item);
     categories.set(category, (categories.get(category) ?? 0) + cost);
-    if (item.paidBy) people.get(item.paidBy)!.paid += cost;
-    // Whole units only: the first people carry the remainder.
-    ids.forEach((id, i) => {
-      people.get(id)!.share += Math.floor(cost / ids.length) + (i < cost % ids.length ? 1 : 0);
-    });
+    for (const [id, part] of parts) {
+      const person = people.get(id)!;
+      person.spent += part;
+      if (item.paidEach) person.paid += part;
+      else if (item.paidBy) person.balance -= part;
+    }
+    if (item.paidBy) {
+      const payer = people.get(item.paidBy)!;
+      payer.paid += cost;
+      payer.balance += cost;
+    }
   }
+  const byPassenger = [...people.values()];
   return {
     total,
-    percent: trip.budget ? Math.round((total / trip.budget) * 100) : null,
+    /** Of everyone together, if everyone has one. */
+    budget: byPassenger.length > 0 && byPassenger.every((p) => p.limit !== null)
+      ? byPassenger.reduce((sum, p) => sum + p.limit!, 0)
+      : null,
     byCategory: [...categories].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount),
-    byPassenger: [...people.values()],
+    byPassenger,
+    debts: settle(byPassenger),
   };
+}
+
+/** Who pays whom so that everyone is even, in few payments. */
+function settle(people: { id: string; name: string; balance: number }[]) {
+  const open = people.map((p) => ({ ...p })).filter((p) => p.balance !== 0);
+  const debts: { from: string; to: string; amount: number }[] = [];
+  while (open.length > 1) {
+    open.sort((a, b) => a.balance - b.balance);
+    const [from, to] = [open[0]!, open.at(-1)!];
+    const amount = Math.min(-from.balance, to.balance);
+    if (amount <= 0) break;
+    debts.push({ from: from.name, to: to.name, amount });
+    from.balance += amount;
+    to.balance -= amount;
+    for (const p of [from, to]) if (p.balance === 0) open.splice(open.indexOf(p), 1);
+  }
+  return debts;
+}
+
+export const canAdd = (trip: Pick<Trip, 'role'>) => trip.role !== 'viewer';
+export const canEdit = (trip: Pick<Trip, 'role'>) => trip.role === 'owner' || trip.role === 'editor';
+export const canChange = (trip: Pick<Trip, 'role'>, item: Item) => canEdit(trip) || (canAdd(trip) && item.mine);
+
+/** The trip that is happening now, or else the next one, that the person can add to. */
+export function tripToAddTo<T extends Pick<TripSummary, 'startDate' | 'endDate' | 'role' | 'hidden'>>(trips: T[], now: string) {
+  const open = trips
+    .filter((t) => !t.hidden && canAdd(t) && t.endDate >= now)
+    .sort((a, b) => compare(a.startDate, b.startDate));
+  return open[0] ?? null;
+}
+
+/** The name in a full Google Maps link, such as ".../maps/place/Narikala+Fortress/@41.6,44.8". */
+export function nameInLink(link: string) {
+  const name = /google\.[^/]+\/maps\/place\/([^/@?]+)/.exec(link)?.[1];
+  try {
+    return name ? decodeURIComponent(name.replaceAll('+', ' ')) : null;
+  } catch {
+    return null;
+  }
 }

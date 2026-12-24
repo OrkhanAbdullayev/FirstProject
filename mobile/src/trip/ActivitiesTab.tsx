@@ -1,7 +1,8 @@
-import { Button, Empty, Type } from '@/components/ui';
-import { ActivityRow, addItem, type TabProps } from './shared';
+import { Empty, Type } from '@/components/ui';
+import { canAdd } from '@/lib/plan';
+import { ActivityRow, type TabProps } from './shared';
 
-export function ActivitiesTab({ trip, canEdit }: TabProps) {
+export function ActivitiesTab({ trip }: TabProps) {
   const items = trip.items.filter((i) => i.kind === 'activity');
   return (
     <>
@@ -9,17 +10,16 @@ export function ActivitiesTab({ trip, canEdit }: TabProps) {
         <Empty
           icon="map-marker-star"
           title="No activities yet"
-          hint={canEdit ? 'Add places to see, restaurants, museums and tours. You can choose a day now or later.' : 'Activities for this trip will show here.'}
+          hint={canAdd(trip) ? 'Add places to see, restaurants, museums and tours. You can choose a day now or later.' : 'Activities for this trip will show here.'}
         />
       )}
-      {canEdit && <Button label="Add activity" icon="plus" onPress={() => addItem(trip, 'activity')} />}
       {items.length > 0 && (
         <Type as="heading">
           {items.filter((i) => i.done).length} of {items.length} done
         </Type>
       )}
       {items.map((item) => (
-        <ActivityRow key={item.id} item={item} trip={trip} canEdit={canEdit} showDay />
+        <ActivityRow key={item.id} item={item} trip={trip} showDay />
       ))}
     </>
   );

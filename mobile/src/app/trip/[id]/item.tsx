@@ -17,7 +17,7 @@ function Loaded({ trip }: { trip: Trip }) {
       trip={trip}
       item={item}
       kind={item?.kind ?? params.kind ?? 'activity'}
-      type={params.type ?? 'sight'}
+      type={params.type ?? null}
       day={params.day ?? null}
     />
   );

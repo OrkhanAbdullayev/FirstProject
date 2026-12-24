@@ -31,6 +31,12 @@ export function setOnExpired(handler: () => void) {
   onExpired = handler;
 }
 
+/** Photos need the session too, because they show who travels with whom. */
+export const avatarSource = (id: string) => ({
+  uri: `${BASE}/avatars/${id}`,
+  headers: { Authorization: `Bearer ${token}` },
+});
+
 export const fileRequest = (path: string) => ({
   url: BASE + path,
   headers: { Authorization: `Bearer ${token}` },

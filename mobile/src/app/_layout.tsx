@@ -10,8 +10,12 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SessionProvider, useSession } from '@/lib/session';
 import { color } from '@/theme';
+
+// A link from the widget opens on top of the list of trips, so Back works.
+export const unstable_settings = { initialRouteName: 'index' };
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -23,10 +27,12 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <SessionProvider>
-      <StatusBar style="dark" />
-      <Screens />
-    </SessionProvider>
+    <GestureHandlerRootView>
+      <SessionProvider>
+        <StatusBar style="dark" />
+        <Screens />
+      </SessionProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -54,6 +60,8 @@ function Screens() {
         <Stack.Screen name="index" />
         <Stack.Screen name="profile" />
         <Stack.Screen name="people" />
+        <Stack.Screen name="expenses" />
+        <Stack.Screen name="add" />
         <Stack.Screen name="person" options={sheet} />
         <Stack.Screen name="join" options={sheet} />
         <Stack.Screen name="trip/new" options={sheet} />

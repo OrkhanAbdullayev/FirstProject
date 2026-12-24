@@ -17,12 +17,24 @@ const MODE_OPTIONS = optionsOf(MODES);
 const ROUTE_OPTIONS = optionsOf(ROUTES);
 const CAR_OPTIONS = (Object.keys(CAR_USES) as CarUse[]).map((value) => ({ value, label: CAR_USES[value] }));
 
-export function TransportFields({ trip, draft, set }: { trip: Trip; draft: Draft; set: SetDraft }) {
-  const mode = MODES[draft.mode];
-  const setStop = (index: number, patch: Partial<Draft['stops'][number]>) =>
-    set({ stops: draft.stops.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
-  const blankStop = { place: '', arrives: '', departs: '', number: '' };
+interface Fields {
+  draft: Draft;
+  set: SetDraft;
+}
 
+export const FromTo = ({ draft, set, required = false }: Fields & { required?: boolean }) => (
+  <View style={styles.pair}>
+    <View style={styles.flex}>
+      <PlaceField label="From" required={required} airports={draft.mode === 'plane'} value={draft.origin} onChange={(origin) => set({ origin })} />
+    </View>
+    <View style={styles.flex}>
+      <PlaceField label="To" required={required} airports={draft.mode === 'plane'} value={draft.destination} onChange={(destination) => set({ destination })} />
+    </View>
+  </View>
+);
+
+/** What every journey has. */
+export function TransportFields({ trip, draft, set }: { trip: Trip; draft: Draft; set: SetDraft }) {
   return (
     <>
       <Choice
@@ -34,15 +46,43 @@ export function TransportFields({ trip, draft, set }: { trip: Trip; draft: Draft
       {draft.mode === 'plane' && <ScanFlight trip={trip} draft={draft} set={set} />}
       {draft.mode === 'car' && <Choice options={CAR_OPTIONS} value={draft.carUse} onChange={(carUse) => set({ carUse })} />}
 
+      <FromTo draft={draft} set={set} required />
       <View style={styles.pair}>
-        <View style={styles.flex}>
-          <PlaceField label="From" airports={draft.mode === 'plane'} value={draft.origin} onChange={(origin) => set({ origin })} />
+        <View style={styles.date}>
+          <DateField label="Departure day" value={draft.date} onChange={(date) => set({ date })} openAt={trip.startDate} optional />
         </View>
         <View style={styles.flex}>
-          <PlaceField label="To" airports={draft.mode === 'plane'} value={draft.destination} onChange={(destination) => set({ destination })} />
+          <TimeField label="Departs" value={draft.time} onChange={(time) => set({ time })} />
+        </View>
+      </View>
+      <View style={styles.pair}>
+        <View style={styles.date}>
+          <DateField
+            label="Arrival day (if different)"
+            value={draft.endDate}
+            onChange={(endDate) => set({ endDate })}
+            openAt={draft.date ?? trip.startDate}
+            optional
+          />
+        </View>
+        <View style={styles.flex}>
+          <TimeField label="Arrives" value={draft.endTime} onChange={(endTime) => set({ endTime })} />
         </View>
       </View>
 
+    </>
+  );
+}
+
+/** What only some journeys have. */
+export function TransportDetails({ draft, set }: Fields) {
+  const mode = MODES[draft.mode];
+  const setStop = (index: number, patch: Partial<Draft['stops'][number]>) =>
+    set({ stops: draft.stops.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
+  const blankStop = { place: '', arrives: '', departs: '', number: '' };
+
+  return (
+    <>
       {draft.mode !== 'car' && (
         <Labelled label="Route">
           <Choice
@@ -98,29 +138,6 @@ export function TransportFields({ trip, draft, set }: { trip: Trip; draft: Draft
         </Labelled>
       )}
 
-      <View style={styles.pair}>
-        <View style={styles.date}>
-          <DateField label="Departure day" value={draft.date} onChange={(date) => set({ date })} openAt={trip.startDate} optional />
-        </View>
-        <View style={styles.flex}>
-          <TimeField label="Departs" value={draft.time} onChange={(time) => set({ time })} />
-        </View>
-      </View>
-      <View style={styles.pair}>
-        <View style={styles.date}>
-          <DateField
-            label="Arrival day (if different)"
-            value={draft.endDate}
-            onChange={(endDate) => set({ endDate })}
-            openAt={draft.date ?? trip.startDate}
-            optional
-          />
-        </View>
-        <View style={styles.flex}>
-          <TimeField label="Arrives" value={draft.endTime} onChange={(endTime) => set({ endTime })} />
-        </View>
-      </View>
-
       {draft.carUse !== 'personal' && (
         <Field label={mode.carrier} value={draft.carrier} onChangeText={(carrier) => set({ carrier })} maxLength={80} />
       )}
@@ -170,6 +187,7 @@ function ScanFlight({ trip, draft, set }: { trip: Trip; draft: Draft; set: SetDr
       route: rest.length > 0 ? 'connecting' : 'direct',
       stops: rest.map((leg) => ({ place: placeText(leg.from, results), arrives: '', departs: '', number: leg.number })),
       passengerIds: passenger ? [passenger.id] : draft.passengerIds,
+      showMore: true,
     });
     setFilled(true);
   }

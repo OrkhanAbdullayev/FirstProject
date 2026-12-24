@@ -7,6 +7,7 @@ import { createContext, use, useCallback, useEffect, useMemo, useState, type Pro
 import { Platform } from 'react-native';
 import { api, ApiError, setOnExpired, setToken } from './api';
 import { clearFiles } from './files';
+import { updateWidget } from './widget';
 import type { User } from './types';
 
 interface Session {
@@ -49,7 +50,7 @@ const queryClient = new QueryClient({
 const persistOptions = {
   maxAge: 30 * 86_400_000,
   /** Change this when the shape of a trip changes. */
-  buster: '2',
+  buster: '3',
   dehydrateOptions: {
     // By default a failed refresh would remove the saved copy. Keep it unless
     // the server said the trip is gone.
@@ -57,6 +58,7 @@ const persistOptions = {
     shouldDehydrateQuery: ({ state, queryKey }: Query) =>
       queryKey[0] !== 'people' &&
       queryKey[0] !== 'geo' &&
+      queryKey[0] !== 'expenses' &&
       state.data !== undefined && !(state.error instanceof ApiError && state.error.status === 404),
   },
 };
@@ -90,6 +92,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
     setUser(null);
     queryClient.clear();
     clearFiles();
+    updateWidget([]);
     await Promise.all([store.write(null), persister.removeClient()]);
   }, []);
 

@@ -29,7 +29,7 @@ export const ROUTES: Record<RouteType, { label: string; hint: string }> = {
 };
 
 export const ACTIVITIES: Record<ActivityType, { label: string; icon: IconName }> = {
-  sight: { label: 'Place', icon: 'map-marker-star' },
+  sight: { label: 'Sight', icon: 'map-marker-star' },
   meal: { label: 'Meal', icon: 'silverware-fork-knife' },
   museum: { label: 'Museum', icon: 'bank' },
   tour: { label: 'Tour', icon: 'walk' },
@@ -54,10 +54,16 @@ export function iconOf(item: Item): IconName {
   return item.kind === 'stay' ? 'bed' : CATEGORIES[item.category].icon;
 }
 
-export const ROLES: Record<Role, string> = { owner: 'Trip owner', editor: 'Can edit', viewer: 'Can view' };
+export const ROLES: Record<Role, string> = {
+  owner: 'Trip owner',
+  editor: 'Can edit',
+  contributor: 'Can add',
+  viewer: 'Can view',
+};
 export const SHARE_ROLES = [
-  { value: 'editor', label: 'Can edit' },
-  { value: 'viewer', label: 'Can view' },
+  { value: 'viewer', label: 'Can view', hint: 'Sees everything and changes nothing.' },
+  { value: 'contributor', label: 'Can add', hint: 'Adds things, and changes only what they added.' },
+  { value: 'editor', label: 'Can edit', hint: 'Adds and changes everything on the trip.' },
 ] as const;
 
 /** Turns a table of labels into the options of a Choice. */

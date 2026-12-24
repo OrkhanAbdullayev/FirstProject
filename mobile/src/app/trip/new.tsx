@@ -8,17 +8,22 @@ import { TripForm } from '@/trip/TripForm';
 
 export default function NewTrip() {
   const { data } = usePeople();
-  const [personIds, setPersonIds] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[]>([]);
   const create = useAction(async (input: TripInput) => {
-    const { id } = await api<{ id: string }>('POST', '/trips', { ...input, personIds });
+    const { id } = await api<{ id: string }>('POST', '/trips', {
+      ...input,
+      personIds: data?.people.map((p) => p.id).filter((id) => chosen.includes(id)) ?? [],
+      userIds: data?.fellows.map((f) => f.id).filter((id) => chosen.includes(id)) ?? [],
+    });
     router.replace({ pathname: '/trip/[id]', params: { id } });
   });
+  const people = data ? [...data.people, ...data.fellows] : [];
   return (
     <FormScreen title="New trip">
-      <TripForm submitLabel="Create trip" busy={create.busy} error={create.error} onSubmit={(input) => void create.run(input)}>
-        {data && data.people.length > 0 && (
+      <TripForm people={chosen.length + 1} submitLabel="Create trip" busy={create.busy} error={create.error} onSubmit={(input) => void create.run(input)}>
+        {people.length > 0 && (
           <Labelled label="Who is coming with you">
-            <MultiChoice options={data.people.map((p) => ({ value: p.id, label: p.name }))} value={personIds} onChange={setPersonIds} />
+            <MultiChoice options={people.map((p) => ({ value: p.id, label: p.name, person: p }))} value={chosen} onChange={setChosen} />
           </Labelled>
         )}
       </TripForm>

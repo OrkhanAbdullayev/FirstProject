@@ -22,6 +22,7 @@ function Edit({ trip }: { trip: Trip }) {
     <FormScreen title="Edit trip">
       <TripForm
         initial={trip}
+        people={trip.passengers.length}
         submitLabel="Save trip"
         currencyLocked={trip.items.some((item) => costOf(item) > 0)}
         busy={save.busy}

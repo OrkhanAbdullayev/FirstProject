@@ -276,7 +276,57 @@ const BLANK_TRANSPORT = {
   stops: [],
 };
 
-const MIGRATIONS = [(db: DatabaseSync) => db.exec(V1), migrateToItems];
+/**
+ * Budgets are per person, costs can be split by amount, people have photos, and
+ * access to a trip gets a level between viewing and editing.
+ */
+const V3 = `
+ALTER TABLE passengers ADD COLUMN budget INTEGER;
+UPDATE trips SET budget = MAX(1, budget / MAX(1, (SELECT COUNT(*) FROM passengers p WHERE p.trip_id = trips.id)))
+  WHERE budget IS NOT NULL;
+ALTER TABLE items ADD COLUMN link TEXT NOT NULL DEFAULT '';
+ALTER TABLE items ADD COLUMN paid_each INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN created_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX items_created_by ON items(created_by);
+ALTER TABLE item_passengers ADD COLUMN share INTEGER;
+CREATE TABLE avatars (
+  id TEXT PRIMARY KEY,
+  person_id TEXT NOT NULL UNIQUE REFERENCES people(id) ON DELETE CASCADE,
+  data BLOB NOT NULL
+);
+CREATE TABLE members_v3 (
+  trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'contributor', 'viewer')),
+  hidden INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (trip_id, user_id)
+);
+-- Until now, taking someone off the passenger list left them able to open the trip.
+UPDATE trips SET join_code = NULL WHERE id IN (SELECT m.trip_id FROM members m WHERE m.role != 'owner'
+  AND NOT EXISTS (SELECT 1 FROM passengers p WHERE p.trip_id = m.trip_id AND p.user_id = m.user_id));
+DELETE FROM members WHERE role != 'owner'
+  AND NOT EXISTS (SELECT 1 FROM passengers p WHERE p.trip_id = members.trip_id AND p.user_id = members.user_id);
+INSERT INTO members_v3 (trip_id, user_id, role) SELECT trip_id, user_id, role FROM members;
+DROP TABLE members;
+ALTER TABLE members_v3 RENAME TO members;
+CREATE INDEX members_user ON members(user_id);
+CREATE TABLE invites_v3 (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('editor', 'contributor', 'viewer')),
+  invited_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  passenger_id TEXT REFERENCES passengers(id) ON DELETE CASCADE,
+  UNIQUE (trip_id, email)
+);
+INSERT INTO invites_v3 (id, trip_id, email, role, invited_by) SELECT id, trip_id, email, role, invited_by FROM invites;
+DROP TABLE invites;
+ALTER TABLE invites_v3 RENAME TO invites;
+CREATE INDEX invites_email ON invites(email);
+CREATE INDEX invites_passenger ON invites(passenger_id);
+`;
+
+const MIGRATIONS = [(db: DatabaseSync) => db.exec(V1), migrateToItems, (db: DatabaseSync) => db.exec(V3)];
 
 export function openDb(path: string): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });

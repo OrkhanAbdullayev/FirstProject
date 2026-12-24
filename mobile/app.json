@@ -10,7 +10,9 @@
     "ios": {
       "bundleIdentifier": "com.orkhanabdullayev.tripboard",
       "supportsTablet": true,
-      "config": { "usesNonExemptEncryption": false }
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.orkhanabdullayev.tripboard",
@@ -26,19 +28,56 @@
     },
     "plugins": [
       "expo-router",
-      ["expo-camera", {
-        "cameraPermission": "Tripboard uses the camera to scan boarding passes and photograph tickets.",
-        "microphonePermission": false,
-        "recordAudioAndroid": false
-      }],
-      ["expo-image-picker", {
-        "photosPermission": "Tripboard opens the photos you pick, to attach tickets or read a boarding pass.",
-        "microphonePermission": false
-      }],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Tripboard uses the camera to scan boarding passes and photograph tickets.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Tripboard opens the photos you pick, to attach tickets or read a boarding pass.",
+          "microphonePermission": false
+        }
+      ],
       "expo-secure-store",
       "expo-font",
-      ["expo-splash-screen", { "backgroundColor": "#FFC91F", "image": "./assets/splash-icon.png", "imageWidth": 180 }]
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFC91F",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180
+        }
+      ],
+      [
+        "expo-widgets",
+        {
+          "enableAndroid": true,
+          "widgets": [
+            {
+              "name": "TripWidget",
+              "displayName": "Trip",
+              "description": "Shows your current trip and adds to it with one tap.",
+              "ios": {
+                "supportedFamilies": ["systemSmall", "systemMedium"],
+                "initialLayout": "./src/widget/TripWidget.ios.tsx"
+              },
+              "android": {
+                "targetCellWidth": 4,
+                "targetCellHeight": 2,
+                "initialLayout": "./src/widget/TripWidget.android.tsx"
+              }
+            }
+          ]
+        }
+      ]
     ],
-    "experiments": { "typedRoutes": true }
+    "experiments": {
+      "typedRoutes": true
+    }
   }
 }

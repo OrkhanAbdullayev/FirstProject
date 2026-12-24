@@ -2,16 +2,19 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BackButton, Button, Empty, Icon, OfflineStrip, Pending, SignHeader, Type, type IconName } from '@/components/ui';
+import { AvatarStack } from '@/components/Avatar';
+import { BackButton, Button, Empty, HotButton, Icon, OfflineStrip, Pending, SignHeader, Type, type IconName } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import { formatRange, tripStatus } from '@/lib/dates';
 import { destinationNames } from '@/lib/geo';
+import { canAdd } from '@/lib/plan';
 import { useTrip } from '@/lib/queries';
+import type { Kind } from '@/lib/types';
 import { color } from '@/theme';
 import { ActivitiesTab } from '@/trip/ActivitiesTab';
 import { ExpensesTab } from '@/trip/ExpensesTab';
 import { PlanTab } from '@/trip/PlanTab';
-import { AddMenu } from '@/trip/shared';
+import { addItem, AddMenu } from '@/trip/shared';
 import { StayTab } from '@/trip/StayTab';
 import { TicketsTab } from '@/trip/TicketsTab';
 import { TransportTab } from '@/trip/TransportTab';
@@ -26,12 +29,22 @@ const TABS = {
 } satisfies Record<string, { label: string; icon: IconName; Body: unknown }>;
 type Tab = keyof typeof TABS;
 
+/** What the hot button adds on each tab. Without a kind it asks. */
+const HOT: Record<Tab, { label: string; kind?: Kind }> = {
+  plan: { label: 'Add' },
+  transport: { label: 'Transport', kind: 'transport' },
+  stay: { label: 'Stay', kind: 'stay' },
+  activities: { label: 'Activity', kind: 'activity' },
+  tickets: { label: 'Add' },
+  expenses: { label: 'Expense', kind: 'expense' },
+};
+
 export default function TripScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, add } = useLocalSearchParams<{ id: string; add?: string }>();
   const { data: trip, error, refetch, isRefetchError } = useTrip(id);
   const { bottom } = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('plan');
-  const [menu, setMenu] = useState<{ day?: string } | null>(null);
+  const [menu, setMenu] = useState<{ day?: string } | null>(add ? {} : null);
   const closeMenu = useCallback(() => setMenu(null), []);
 
   const gone = error instanceof ApiError && error.status === 404;
@@ -51,6 +64,7 @@ export default function TripScreen() {
   }
 
   const { Body } = TABS[tab];
+  const hot = HOT[tab];
   return (
     <View style={styles.screen}>
       <SignHeader
@@ -61,10 +75,8 @@ export default function TripScreen() {
             accessibilityLabel={`People on this trip: ${trip.passengers.length}`}
             onPress={() => router.push({ pathname: '/trip/[id]/people', params: { id } })}
             style={styles.people}>
-            <Icon name="account-multiple-plus" size={20} tint={color.sign} />
-            <Type as="strong" tint={color.sign}>
-              People
-            </Type>
+            <AvatarStack people={trip.passengers} ring={color.ink} tint={color.sign} />
+            <Icon name="account-plus" size={20} tint={color.sign} />
           </Pressable>
         }>
         <Type as="hero" numberOfLines={2}>
@@ -100,9 +112,10 @@ export default function TripScreen() {
       <ScrollView
         key={tab}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => void refetch()} />}
-        contentContainerStyle={[styles.content, { paddingBottom: bottom + 32 }]}>
-        <Body trip={trip} canEdit={trip.role !== 'viewer'} openMenu={(day) => setMenu({ day })} />
+        contentContainerStyle={[styles.content, { paddingBottom: bottom + 100 }]}>
+        <Body trip={trip} openMenu={(day) => setMenu({ day })} />
       </ScrollView>
+      {canAdd(trip) && <HotButton label={hot.label} onPress={() => (hot.kind ? addItem(trip, hot.kind) : setMenu({}))} />}
       {menu && <AddMenu trip={trip} day={menu.day} onClose={closeMenu} />}
     </View>
   );
@@ -115,7 +128,8 @@ const styles = StyleSheet.create({
     gap: 8,
     alignItems: 'center',
     height: 40,
-    paddingHorizontal: 14,
+    paddingLeft: 10,
+    paddingRight: 14,
     marginRight: 10,
     borderRadius: 6,
     backgroundColor: color.ink,

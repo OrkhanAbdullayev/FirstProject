@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { color, font } from '@/theme';
+import { Avatar } from './Avatar';
 
 export type IconName = MaterialDesignIconsIconName;
 
@@ -132,7 +133,7 @@ export function SignHeader({ children, left, right }: PropsWithChildren<{ left?:
 export const BackButton = () => <IconButton name="arrow-left" label="Back" onPress={goBack} />;
 
 /** A scrolling form under a sign with its title. */
-export function FormScreen({ title, children }: PropsWithChildren<{ title: string }>) {
+export function FormScreen({ title, footer, children }: PropsWithChildren<{ title: string; footer?: ReactNode }>) {
   const { bottom } = useSafeAreaInsets();
   return (
     // iOS insets the scroll view itself, which also works inside sheets.
@@ -144,28 +145,40 @@ export function FormScreen({ title, children }: PropsWithChildren<{ title: strin
       <ScrollView
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.form, { paddingBottom: bottom + 32 }]}>
+        keyboardDismissMode="interactive"
+        contentContainerStyle={[styles.form, { paddingBottom: footer ? 24 : bottom + 32 }]}>
         {children}
       </ScrollView>
+      {/* The main button stays in reach however long the form is. */}
+      {footer && <View style={[styles.footer, { paddingBottom: bottom + 12 }]}>{footer}</View>}
     </KeyboardAvoidingView>
   );
 }
 
-export function Labelled({ label, children }: PropsWithChildren<{ label: string }>) {
+export function Labelled({ label, required = false, children }: PropsWithChildren<{ label: string; required?: boolean }>) {
   return (
     <View style={styles.labelled}>
-      <Type as="small" tint={color.muted}>
-        {label}
-      </Type>
+      {label !== '' && <View style={styles.label}>
+        <Type as={required ? 'strong' : 'small'} tint={required ? color.ink : color.muted}>
+          {label}
+        </Type>
+        {required && (
+          <View style={styles.required}>
+            <Type as="small" style={styles.requiredText}>
+              Required
+            </Type>
+          </View>
+        )}
+      </View>}
       {children}
     </View>
   );
 }
 
-export function Field({ label, style, ...props }: TextInputProps & { label: string }) {
+export function Field({ label, required = false, style, ...props }: TextInputProps & { label: string; required?: boolean }) {
   const [focused, setFocused] = useState(false);
   return (
-    <Labelled label={label}>
+    <Labelled label={label} required={required}>
       <TextInput
         accessibilityLabel={label}
         placeholderTextColor="#767D8B"
@@ -178,16 +191,18 @@ export function Field({ label, style, ...props }: TextInputProps & { label: stri
           setFocused(false);
           props.onBlur?.(e);
         }}
-        style={[styles.input, props.multiline && styles.multiline, focused && styles.inputFocused, style]}
+        style={[styles.input, required && styles.inputRequired, props.multiline && styles.multiline, focused && styles.inputFocused, style]}
       />
     </Labelled>
   );
 }
 
-interface Option<T> {
+export interface Option<T> {
   value: T;
   label: string;
   icon?: IconName;
+  /** Shows their avatar in front. */
+  person?: { name: string; avatar: string | null };
 }
 
 /** Pick exactly one of a few options. */
@@ -248,6 +263,7 @@ function Options<T extends string>({
             aria-checked={on}
             onPress={() => onChange(option.value)}
             style={[styles.option, on && { backgroundColor: tint(option.value), borderColor: tint(option.value) }]}>
+            {option.person && <Avatar person={option.person} size={26} />}
             {option.icon && <Icon name={option.icon} size={18} tint={on ? '#FFFFFF' : color.ink} />}
             <Type as="small" tint={on ? '#FFFFFF' : color.ink}>
               {option.label}
@@ -289,13 +305,26 @@ export function Empty({ icon, title, hint, children }: PropsWithChildren<{ icon:
 }
 
 /** A line that opens something else. */
-export function LinkRow({ icon, label, hint, onPress }: { icon: IconName; label: string; hint?: string; onPress: () => void }) {
+export function LinkRow({
+  icon,
+  person,
+  label,
+  hint,
+  onPress,
+}: {
+  icon?: IconName;
+  person?: { name: string; avatar: string | null };
+  label: string;
+  hint?: string;
+  onPress: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [styles.link, pressed && { opacity: 0.7 }]}>
-      <Icon name={icon} />
+      {person && <Avatar person={person} size={38} />}
+      {icon && <Icon name={icon} />}
       <View style={styles.flex}>
         <Type as="strong">{label}</Type>
         {hint && (
@@ -315,27 +344,100 @@ export function PickField({
   value,
   placeholder,
   icon,
+  required = false,
   onPress,
 }: {
   label: string;
   value: string | null;
   placeholder: string;
   icon: IconName;
+  required?: boolean;
   onPress: () => void;
 }) {
   return (
-    <Labelled label={label}>
+    <Labelled label={label} required={required}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${label}: ${value ?? 'not set'}`}
         onPress={onPress}
-        style={[styles.input, styles.pick]}>
+        style={[styles.input, required && styles.inputRequired, styles.pick]}>
         <Icon name={icon} size={20} tint={color.muted} />
         <Type as="strong" tint={value ? color.ink : color.muted} numberOfLines={1} style={styles.flex}>
           {value ?? placeholder}
         </Type>
       </Pressable>
     </Labelled>
+  );
+}
+
+/** Switches between views of the same screen. */
+export function Segments<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <View style={styles.segments} accessibilityRole="tablist">
+      {options.map((option) => {
+        const on = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            aria-selected={on}
+            onPress={() => onChange(option.value)}
+            style={[styles.segment, on && styles.segmentOn]}>
+            <Type as="strong" tint={on ? color.ink : color.muted}>
+              {option.label}
+            </Type>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Keeps the optional part of a form out of the way until it is wanted. */
+export function More({ hint, open: startOpen = false, children }: PropsWithChildren<{ hint: string; open?: boolean }>) {
+  const [open, setOpen] = useState(startOpen);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="More details"
+        accessibilityState={{ expanded: open }}
+        aria-expanded={open}
+        onPress={() => setOpen(!open)}
+        style={({ pressed }) => [styles.more, pressed && { opacity: 0.7 }]}>
+        <View style={styles.flex}>
+          <Type as="strong">More details</Type>
+          <Type as="small" tint={color.muted}>
+            {hint}
+          </Type>
+        </View>
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} tint={color.muted} />
+      </Pressable>
+      {open && children}
+    </>
+  );
+}
+
+/** The main thing to do on a screen, always within reach of the thumb. */
+export function HotButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { bottom } = useSafeAreaInsets();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.hot, { bottom: bottom + 16 }, pressed && { opacity: 0.85 }]}>
+      <Icon name="plus" size={26} />
+      <Type as="strong">{label}</Type>
+    </Pressable>
   );
 }
 
@@ -377,7 +479,47 @@ const styles = StyleSheet.create({
   sign: { backgroundColor: color.sign, paddingHorizontal: 20, paddingBottom: 16 },
   signBar: { flexDirection: 'row', justifyContent: 'space-between', marginHorizontal: -10, minHeight: 44 },
   form: { padding: 20, gap: 18, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  footer: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    gap: 10,
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
+    borderTopWidth: 1,
+    borderTopColor: color.line,
+    backgroundColor: color.floor,
+  },
   labelled: { gap: 6 },
+  label: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  required: { paddingHorizontal: 6, borderRadius: 4, backgroundColor: color.sign },
+  requiredText: { fontSize: 12 },
+  inputRequired: { borderColor: '#767D8B' },
+  segments: { flexDirection: 'row', padding: 4, borderRadius: 10, backgroundColor: '#D9DDE4' },
+  segment: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 7 },
+  segmentOn: { backgroundColor: color.card },
+  more: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 60,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: color.line,
+  },
+  hot: {
+    position: 'absolute',
+    right: 16,
+    minHeight: 56,
+    paddingLeft: 16,
+    paddingRight: 22,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 28,
+    backgroundColor: color.sign,
+    boxShadow: '0 4px 14px rgba(21, 23, 28, 0.35)',
+  },
   input: {
     minHeight: 50,
     borderWidth: 1,
